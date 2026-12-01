@@ -30,13 +30,15 @@ test("macOS workflow selects the unsigned build when no certificate is configure
 });
 
 test("macOS package includes the desktop web assets required to launch", () => {
-  const extraResources = packageJson.build.extraResources || [];
-  assert.ok(extraResources.some((item) => item.from === "../web/dist-desktop" && item.to === "web-dist"));
+  assert.equal(unsignedConfig.asar, true);
+  assert.equal(unsignedConfig.electronFuses.enableEmbeddedAsarIntegrityValidation, true);
+  assert.ok(unsignedConfig.files.some((item) => item.from === ".packaging-web-dist" && item.to === "web-dist"));
+  assert.equal(unsignedConfig.extraResources, undefined);
   assert.deepEqual(packageJson.build.mac.target, ["dmg", "zip"]);
   assert.equal(packageJson.build.win.artifactName, "Create-Setup-${version}-win-${arch}.${ext}");
   assert.equal(packageJson.build.mac.artifactName, "Create-${version}-mac-${arch}.${ext}");
   assert.match(workflow, /name: create-canvas-desktop-web/);
   assert.match(workflow, /path: web\/dist-desktop/);
   const main = readFileSync(path.resolve(__dirname, "../src/main.js"), "utf8");
-  assert.match(main, /path\.join\(process\.resourcesPath, "web-dist"\)/);
+  assert.match(main, /path\.join\(app\.getAppPath\(\), "web-dist"\)/);
 });

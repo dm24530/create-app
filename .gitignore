@@ -11,3 +11,6 @@ desktop/test-results/
 .local-run/
 .local-run-*/
 .tmp-*
+desktop/.packaging-web-dist/
+
+desktop/.packaging-src/

@@ -1,6 +1,6 @@
 {
   "name": "create-desktop",
-  "version": "0.1.37",
+  "version": "0.1.38",
   "private": true,
   "description": "Create desktop application",
   "main": "src/main.js",
@@ -8,19 +8,19 @@
     "start": "electron .",
     "test": "node --test test/*.test.js",
     "check": "node --check electron-builder.unsigned-mac.js && node --check src/main.js && node --check src/preload.js && node --check src/update-service.js && node --check src/security.js && node --check src/save-directory.js && npm test",
-    "dist:dir": "electron-builder --dir",
+    "dist:dir": "node ../scripts/stage-desktop-web.mjs && electron-builder --dir",
     "predist:win:x64": "node ../scripts/sync-version-from-web.mjs",
-    "dist:win:x64": "electron-builder --win nsis --x64 --publish never --config.directories.output=release/win-x64",
+    "dist:win:x64": "node ../scripts/stage-desktop-web.mjs && electron-builder --win nsis --x64 --publish never --config.directories.output=release/win-x64",
     "predist:win:arm64": "node ../scripts/sync-version-from-web.mjs",
-    "dist:win:arm64": "electron-builder --win nsis --arm64 --publish never --config.directories.output=release/win-arm64",
+    "dist:win:arm64": "node ../scripts/stage-desktop-web.mjs && electron-builder --win nsis --arm64 --publish never --config.directories.output=release/win-arm64",
     "predist:mac:arm64": "node ../scripts/sync-version-from-web.mjs",
-    "dist:mac:arm64": "electron-builder --mac --arm64 --publish never --config.directories.output=release/mac-arm64",
+    "dist:mac:arm64": "node ../scripts/stage-desktop-web.mjs && electron-builder --mac --arm64 --publish never --config.directories.output=release/mac-arm64",
     "predist:mac:arm64:unsigned": "node ../scripts/sync-version-from-web.mjs",
-    "dist:mac:arm64:unsigned": "electron-builder --mac --arm64 --publish never --config electron-builder.unsigned-mac.js --config.directories.output=release/mac-arm64",
+    "dist:mac:arm64:unsigned": "node ../scripts/stage-desktop-web.mjs && electron-builder --mac --arm64 --publish never --config electron-builder.unsigned-mac.js --config.directories.output=release/mac-arm64",
     "predist:mac:x64": "node ../scripts/sync-version-from-web.mjs",
-    "dist:mac:x64": "electron-builder --mac --x64 --publish never --config.directories.output=release/mac-x64",
+    "dist:mac:x64": "node ../scripts/stage-desktop-web.mjs && electron-builder --mac --x64 --publish never --config.directories.output=release/mac-x64",
     "predist:mac:x64:unsigned": "node ../scripts/sync-version-from-web.mjs",
-    "dist:mac:x64:unsigned": "electron-builder --mac --x64 --publish never --config electron-builder.unsigned-mac.js --config.directories.output=release/mac-x64",
+    "dist:mac:x64:unsigned": "node ../scripts/stage-desktop-web.mjs && electron-builder --mac --x64 --publish never --config electron-builder.unsigned-mac.js --config.directories.output=release/mac-x64",
     "test:smoke": "node test/smoke.js",
     "test:packaged": "node test/packaged-smoke.js",
     "test:mock-login": "node test/mock-login-smoke.js",
@@ -42,14 +42,24 @@
       "output": "release"
     },
     "files": [
-      "src/**/*",
-      "assets/**/*",
-      "package.json"
-    ],
-    "extraResources": [
       {
-        "from": "../web/dist-desktop",
-        "to": "web-dist"
+        "from": ".packaging-src",
+        "to": "src",
+        "filter": [
+          "**/*",
+          "!**/*.map"
+        ]
+      },
+      "assets/**/*",
+      "package.json",
+      "!**/*.map",
+      {
+        "from": ".packaging-web-dist",
+        "to": "web-dist",
+        "filter": [
+          "**/*",
+          "!**/*.map"
+        ]
       }
     ],
     "win": {
@@ -73,7 +83,15 @@
         "provider": "generic",
         "url": "https://downloads.example.com/create/"
       }
-    ]
+    ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
+    }
   },
   "author": "Create",
   "dependencies": {

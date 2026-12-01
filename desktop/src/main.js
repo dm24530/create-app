@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, protocol, session, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, protocol, safeStorage, session, shell } = require("electron");
 const { autoUpdater } = require("electron-updater");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
@@ -8,6 +8,7 @@ const {
   APP_ORIGIN,
   PARTITION,
   isAllowedExternalUrl,
+  isTrustedSecretSender,
   isTrustedRuntimeUrl,
   resolveAppAssetPath,
   secureWindowOptions,
@@ -43,22 +44,21 @@ let mainWindow = null;
 let settings = null;
 let desktopUpdater = null;
 const notifiedUpdateKeys = new Set();
-const smokeMode = process.env.CREATE_CANVAS_SMOKE === "1";
+const packagedSmokeMode = app.isPackaged && process.env.CREATE_CANVAS_PACKAGED_SMOKE === "1";
+const smokeMode = packagedSmokeMode || process.env.CREATE_CANVAS_SMOKE === "1";
 
 if (process.env.CREATE_CANVAS_USER_DATA_PATH) {
   app.setPath("userData", path.resolve(process.env.CREATE_CANVAS_USER_DATA_PATH));
 }
 
 function devUrl() {
-  return process.env.CREATE_CANVAS_DEV_URL?.trim() || "";
+  return app.isPackaged ? "" : (process.env.CREATE_CANVAS_DEV_URL?.trim() || "");
 }
 
 function webRoot() {
+  if (app.isPackaged) return path.join(app.getAppPath(), "web-dist");
   const override = process.env.CREATE_CANVAS_WEB_DIST?.trim();
-  if (override) return path.resolve(override);
-  return app.isPackaged
-    ? path.join(process.resourcesPath, "web-dist")
-    : path.resolve(__dirname, "..", "..", "web", "dist");
+  return override ? path.resolve(override) : path.resolve(__dirname, "..", "..", "web", "dist");
 }
 
 async function serveAppAsset(request) {
@@ -272,6 +272,16 @@ function assertTrustedSender(event) {
   if (!isTrustedRuntimeUrl(url, devUrl())) throw new Error("Untrusted desktop IPC sender");
 }
 
+function assertSecretStorageAccess(event) {
+  if (!isTrustedSecretSender(event, mainWindow?.webContents, devUrl())) {
+    throw new Error("Untrusted desktop secret storage sender");
+  }
+  if (!safeStorage.isEncryptionAvailable() ||
+      (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")) {
+    throw new Error("OS secret storage is unavailable");
+  }
+}
+
 function buildApplicationMenu() {
   const template = [
     {
@@ -347,12 +357,40 @@ async function createMainWindow() {
     if (isAllowedExternalUrl(url)) void shell.openExternal(url);
   });
   await mainWindow.loadURL(currentDevUrl || `${APP_ORIGIN}/`);
+  // Packaged startup verification cannot use Playwright's Node inspector: the fuse disables it.
+  if (packagedSmokeMode) {
+    const contents = mainWindow.webContents;
+    const deadline = Date.now() + 30000;
+    while (!contents.isDestroyed() && Date.now() < deadline) {
+      const ready = await contents.executeJavaScript(
+        "Boolean(document.querySelector('[data-testid=\"create-login-form\"], [data-testid=\"image-workbench\"]'))",
+      ).catch(() => false);
+      if (ready) {
+        fs.writeFileSync(path.join(app.getPath("userData"), "packaged-smoke-ok"), "ok\n");
+        app.exit(0);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    console.error("Packaged startup check did not find the application UI");
+    app.exit(1);
+  }
 }
 
 function registerIpcHandlers() {
   ipcMain.handle("desktop:get-runtime", (event) => {
     assertTrustedSender(event);
     return { isDesktop: true, platform: process.platform, version: app.getVersion(), packaged: app.isPackaged };
+  });
+  ipcMain.handle("desktop:seal-secret", (event, value) => {
+    assertSecretStorageAccess(event);
+    if (typeof value !== "string" || !value) throw new Error("Secret value is empty or invalid");
+    return safeStorage.encryptString(value).toString("base64");
+  });
+  ipcMain.handle("desktop:open-secret", (event, blob) => {
+    assertSecretStorageAccess(event);
+    if (typeof blob !== "string" || !blob) throw new Error("Sealed secret is empty or invalid");
+    return safeStorage.decryptString(Buffer.from(blob, "base64"));
   });
   ipcMain.handle("desktop:check-updates", async (event, metadataUrl) => {
     assertTrustedSender(event);

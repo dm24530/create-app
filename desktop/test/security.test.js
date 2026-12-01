@@ -6,6 +6,7 @@ const {
   isAllowedExternalUrl,
   isTrustedAppUrl,
   isTrustedRuntimeUrl,
+  isTrustedSecretSender,
   resolveAppAssetPath,
   secureWindowOptions,
 } = require("../src/security");
@@ -42,4 +43,20 @@ test("asset resolution stays within the packaged web root", () => {
   const root = path.resolve("create-desktop-test-root", "web-dist");
   assert.equal(resolveAppAssetPath(root, "app://create/assets/app.js"), path.join(root, "assets", "app.js"));
   assert.throws(() => resolveAppAssetPath(root, "app://create/%2e%2e%2fsecret.txt"));
+});
+
+test("secret storage only trusts the application's own main frame or loopback dev UI", () => {
+  const frame = { url: "app://create/login" };
+  const contents = { mainFrame: frame };
+  const event = { sender: contents, senderFrame: frame };
+  assert.equal(isTrustedSecretSender(event, contents), true);
+  assert.equal(isTrustedSecretSender({ ...event, sender: {} }, contents), false);
+  assert.equal(isTrustedSecretSender({ ...event, senderFrame: { ...frame } }, contents), false);
+  assert.equal(isTrustedSecretSender({ ...event, senderFrame: null }, contents), false);
+  frame.url = "http://127.0.0.1:3001/login";
+  assert.equal(isTrustedSecretSender(event, contents), false);
+  assert.equal(isTrustedSecretSender(event, contents, "http://127.0.0.1:3001"), true);
+  assert.equal(isTrustedSecretSender(event, contents, "http://127.0.0.1:3002"), false);
+  frame.url = "https://create.superai.sbs/login";
+  assert.equal(isTrustedSecretSender(event, contents, "https://create.superai.sbs"), false);
 });

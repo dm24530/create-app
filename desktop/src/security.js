@@ -33,6 +33,20 @@ function isTrustedRuntimeUrl(candidate, devUrl = "") {
   }
 }
 
+function isTrustedSecretSender(event, contents, devUrl = "") {
+  const frame = event.senderFrame;
+  if (!contents || event.sender !== contents || !frame || frame !== contents.mainFrame) return false;
+  if (isTrustedAppUrl(frame.url)) return true;
+  try {
+    const dev = new URL(devUrl);
+    return ["http:", "https:"].includes(dev.protocol) &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(dev.hostname) &&
+      isTrustedRuntimeUrl(frame.url, devUrl);
+  } catch {
+    return false;
+  }
+}
+
 function isAllowedExternalUrl(candidate) {
   try {
     const url = new URL(candidate);
@@ -60,6 +74,7 @@ module.exports = {
   isAllowedExternalUrl,
   isTrustedAppUrl,
   isTrustedRuntimeUrl,
+  isTrustedSecretSender,
   resolveAppAssetPath,
   secureWindowOptions,
 };

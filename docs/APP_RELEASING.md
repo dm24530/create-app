@@ -17,6 +17,13 @@ Users download an installer directly. They never download server deployment arch
 
 The workflow also uploads `latest.yml`, `latest-mac.yml`, and blockmap files to the R2 update feed. GitHub Release assets are not used for installer distribution.
 
+## Desktop source protection and saved login
+
+- The desktop Vite build obfuscates renderer JavaScript and disables source maps. Packaging obfuscates a staging copy of the Electron source, never `desktop/src`. Both app layers ship inside `app.asar`; Electron verifies ASAR integrity and does not load loose app code in packaged builds.
+- GitHub Actions checks the archive layout and Electron fuses, then starts the packaged Windows x64 app before publishing. A local package check needs npm dependencies installed in both `web` and `desktop` and a fresh `npm --prefix web run build:desktop`.
+- Obfuscation is not encryption, and ASAR can still be extracted. Keep server secrets and authorization on the server.
+- Saved desktop login tokens use Electron `safeStorage`. An older plaintext session is migrated when loaded; if the token cannot be secured or read, the app clears the saved session and requires sign-in again. macOS ad-hoc builds may show a Keychain permission prompt, including after updates.
+
 ## Unsigned macOS fallback
 
 If Developer ID signing and notarization credentials are not configured, tagged

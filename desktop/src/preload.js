@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("createDesktop", {
   isDesktop: true,
+  sealSecret: (value) => ipcRenderer.invoke("desktop:seal-secret", value),
+  openSecret: (blob) => ipcRenderer.invoke("desktop:open-secret", blob),
   getRuntime: () => ipcRenderer.invoke("desktop:get-runtime"),
   checkForUpdates: (metadataUrl) => ipcRenderer.invoke("desktop:check-updates", metadataUrl),
   downloadUpdate: () => ipcRenderer.invoke("desktop:download-update"),
