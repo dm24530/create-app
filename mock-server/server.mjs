@@ -143,14 +143,15 @@ function validateMockVideoRequest(body) {
 }
 
 let lastVideoGenerationRequest = null;
+const mockImageTasks = new Map();
 const referenceAssetRequests = [];
 const projects = new Map();
 const assets = new Map();
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nX0AAAAASUVORK5CYII=";
 const mockStartedAt = Date.now();
 const mockUsageLogs = [
-  { id: 1, api_key_id: 1, model: "gpt-image-2", group_id: 1, input_tokens: 120, output_tokens: 80, total_cost: 0.03, actual_cost: 0.02, stream: false, created_at: new Date(mockStartedAt - 10 * 60 * 1000).toISOString() },
-  { id: 2, api_key_id: 2, model: "grok-imagine-video", group_id: 1, input_tokens: 200, output_tokens: 150, total_cost: 0.09, actual_cost: 0.06, stream: false, created_at: new Date(mockStartedAt - 20 * 60 * 1000).toISOString() },
+  { id: 1, api_key_id: 1, model: "gpt-image-2", group_id: 1, input_tokens: 120, output_tokens: 80, total_cost: 0.03, actual_cost: 0.02, stream: false, request_type: "sync", billing_mode: "image", image_count: 1, created_at: new Date(mockStartedAt - 10 * 60 * 1000).toISOString() },
+  { id: 2, api_key_id: 2, model: "grok-imagine-video", group_id: 1, input_tokens: 200, output_tokens: 150, total_cost: 0.09, actual_cost: 0.06, stream: false, request_type: "sync", billing_mode: "video", image_count: 0, created_at: new Date(mockStartedAt - 20 * 60 * 1000).toISOString() },
 ];
 
 function envelope(data, status = 200, message = "ok") {
@@ -168,7 +169,7 @@ function send(response, status, payload) {
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Accept-Language",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Accept-Language, X-Client-Request-ID, X-Create-Image-Passthrough, Idempotency-Key",
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Max-Age": "86400",
   });
@@ -181,7 +182,7 @@ function sendSse(response, content) {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Accept-Language",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Accept-Language, X-Client-Request-ID, X-Create-Image-Passthrough, Idempotency-Key",
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
   });
   response.end(`data: ${event}\n\ndata: [DONE]\n\n`);
@@ -193,7 +194,7 @@ function sendVideo(response) {
     "Content-Type": "video/mp4",
     "Content-Length": payload.length,
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Accept-Language",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Accept-Language, X-Client-Request-ID, X-Create-Image-Passthrough, Idempotency-Key",
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
   });
   response.end(payload);
@@ -207,7 +208,7 @@ const server = http.createServer(async (request, response) => {
   if (method === "OPTIONS") {
     response.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Accept-Language",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Accept-Language, X-Client-Request-ID, X-Create-Image-Passthrough, Idempotency-Key",
       "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
       "Access-Control-Max-Age": "86400",
     });
@@ -264,6 +265,40 @@ const server = http.createServer(async (request, response) => {
       }],
     }]});
   }
+  if (path === "/api/v1/usage/image-model-performance" && method === "GET") {
+    const range = url.searchParams.get("range") === "7d" ? "7d" : "24h";
+    const now = new Date().toISOString();
+    return send(response, 200, { code: 0, message: "success", data: {
+      range,
+      bucket: range === "24h" ? "hour" : "day",
+      start_at: now,
+      end_at: now,
+      models: [{
+        group_id: group.id,
+        model: "gpt-image-2",
+        sample_count: 12,
+        data_sufficient: true,
+        success_rate: range === "24h" ? 0.86 : 0.92,
+        avg_duration_ms: range === "24h" ? 32000 : 35000,
+        last_used_at: now,
+        series: range === "24h" ? [{ bucket_start: now, sample_count: 12, success_rate: 0.86, avg_duration_ms: 32000 }] : [],
+      }],
+    }});
+  }
+  if (path === "/api/v1/model-plaza/video-performance" && method === "GET") {
+    const now = new Date().toISOString();
+    return send(response, 200, { code: 0, message: "success", data: {
+      group: "all",
+      refreshed_at: now,
+      stale: false,
+      partial: false,
+      models: [{
+        model: videoModelEntries[0]?.name || "mock-video",
+        last_24h: { success_rate: 0.75, avg_latency_ms: 180000, series: [{ bucket_start: now, success_rate: 0.75 }] },
+        last_7d: { success_rate: 0.9, avg_latency_ms: 200000, series: null },
+      }],
+    }});
+  }
   if (path === "/api/v1/model-plaza") {
     return send(response, 200, { code: 0, data: {
       description: "Mock model plaza",
@@ -310,6 +345,30 @@ const server = http.createServer(async (request, response) => {
     await body(request);
     return send(response, 200, { created: Math.floor(Date.now() / 1000), data: [{ url: `data:image/png;base64,${png}` }] });
   }
+  if ((path === "/v1/images/generations/async" || path === "/v1/images/edits/async") && method === "POST") {
+    await body(request);
+    const taskId = `mock-image-${randomUUID()}`;
+    mockImageTasks.set(taskId, 0);
+    return send(response, 200, {
+      id: taskId,
+      task_id: taskId,
+      poll_url: `/v1/images/tasks/${taskId}`,
+      status: "pending",
+    });
+  }
+  if (path.startsWith("/v1/images/tasks/") && method === "GET") {
+    const taskId = path.slice("/v1/images/tasks/".length);
+    if (!mockImageTasks.has(taskId)) return send(response, 404, { error: { message: "image task not found" } });
+    const polls = mockImageTasks.get(taskId) + 1;
+    mockImageTasks.set(taskId, polls);
+    if (polls === 1) return send(response, 200, { id: taskId, status: "processing" });
+    return send(response, 200, {
+      id: taskId,
+      status: "ready",
+      result: { created: Math.floor(Date.now() / 1000), data: [{ url: `data:image/png;base64,${png}` }] },
+    });
+  }
+
   if (path === "/v1/responses" && method === "POST") {
     await body(request);
     return send(response, 501, { error: { message: "responses endpoint is not implemented in mock" } });

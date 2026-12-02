@@ -73,6 +73,7 @@ try {
             "test/mock-login-smoke.js",
             "test/mock-account-smoke.js",
             "test/mock-image-generation-smoke.js",
+            "test/mock-workbench-layout-smoke.js",
             "test/mock-video-generation-smoke.js",
             "test/mock-canvas-generation-smoke.js",
             "test/mock-product-detail-smoke.js",

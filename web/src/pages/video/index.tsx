@@ -956,7 +956,7 @@ export default function VideoPage() {
         <div className="flex h-full flex-col overflow-hidden bg-stone-50 text-stone-900 dark:bg-stone-950 dark:text-stone-100">
             <main className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:overflow-hidden" style={layoutStyle}>
                 <section className="workbench-split-grid grid gap-3 lg:min-h-0 lg:overflow-hidden">
-                    <div ref={workbenchPanelRef} className="thin-scrollbar flex min-w-0 flex-col rounded-xl border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto [&>*]:shrink-0">
+                    <div ref={workbenchPanelRef} className="order-first thin-scrollbar flex min-w-0 flex-col rounded-xl border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:col-start-1 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto [&>*]:shrink-0">
                         <h1 className="text-[26px] font-semibold leading-8 tracking-tight text-stone-950 dark:text-stone-100">{t("videoWorkbench.title")}</h1>
 
                         <div className="mt-3 flex items-center gap-2">
@@ -1326,7 +1326,7 @@ export default function VideoPage() {
                     </div>
 
                     <PanelResizeHandle
-                        className="hidden xl:flex"
+                        className="hidden lg:col-start-2 lg:row-start-1 lg:flex"
                         label="调整工作台宽度"
                         getWidth={() => workbenchPanelRef.current?.getBoundingClientRect().width || workbenchPanelWidth}
                         minWidth={360}
@@ -1334,7 +1334,7 @@ export default function VideoPage() {
                         onWidthChange={setWorkbenchPanelWidth}
                     />
 
-                    <div className="thin-scrollbar min-w-0 rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto lg:p-5">
+                    <div className="order-last thin-scrollbar min-w-0 rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:col-start-3 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto lg:p-5">
                         <div className="mb-4 flex items-center justify-between gap-3">
                             <h2 className="text-xl font-semibold">{t("workbench.results")}</h2>
                             <div className="flex items-center gap-2">

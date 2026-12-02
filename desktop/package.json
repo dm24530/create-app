@@ -1,6 +1,6 @@
 {
   "name": "create-desktop",
-  "version": "0.1.39",
+  "version": "0.1.40",
   "private": true,
   "description": "Create desktop application",
   "main": "src/main.js",

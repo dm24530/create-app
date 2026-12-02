@@ -65,7 +65,13 @@ try {
 
     $env:CREATE_CANVAS_DEV_URL = "http://127.0.0.1:$WebPort"
     $backendKey = if ($BackendUrl) { try { ([Uri]$BackendUrl).Port } catch { "custom" } } else { "mock-$MockPort" }
-    $env:CREATE_CANVAS_USER_DATA_PATH = Join-Path $logRoot "user-data-$backendKey"
+    if ($UserDataPath) {
+        $resolvedUserDataPath = if ([IO.Path]::IsPathRooted($UserDataPath)) { $UserDataPath } else { Join-Path $root $UserDataPath }
+    } else {
+        $resolvedUserDataPath = Join-Path $logRoot "user-data-$backendKey"
+    }
+    New-Item -ItemType Directory -Force -Path $resolvedUserDataPath | Out-Null
+    $env:CREATE_CANVAS_USER_DATA_PATH = $resolvedUserDataPath
     Push-Location $desktopRoot
     try {
         & npm.cmd start

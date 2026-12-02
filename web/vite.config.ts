@@ -1,3 +1,5 @@
+import { setDefaultResultOrder } from "node:dns";
+import { Agent as HttpsAgent } from "node:https";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +8,13 @@ import { defineConfig, type Plugin } from "vite";
 import JavaScriptObfuscator from "javascript-obfuscator";
 
 import { parseChangelog } from "./src/lib/release";
+
+// Some Windows networks resolve Cloudflare to IPv6 without a usable IPv6 route.
+// Prefer IPv4 for the local dev proxy so Create requests do not time out with HTTP 500.
+setDefaultResultOrder("ipv4first");
+
+const proxyTarget = process.env.VITE_CREATE_API_PROXY_TARGET || "http://127.0.0.1:9899";
+const proxyAgent = proxyTarget.startsWith("https://") ? new HttpsAgent({ family: 4, keepAlive: true }) : undefined;
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 const localVersion = readFileSync(resolve(webDir, "VERSION"), "utf8").trim() || "dev";
@@ -126,12 +135,14 @@ export default defineConfig(({ command, mode }) => ({
         port: 3001,
         proxy: {
             "/api": {
-                target: process.env.VITE_CREATE_API_PROXY_TARGET || "http://127.0.0.1:9899",
+                target: proxyTarget,
                 changeOrigin: true,
+                ...(proxyAgent ? { agent: proxyAgent } : {}),
             },
             "/v1": {
-                target: process.env.VITE_CREATE_API_PROXY_TARGET || "http://127.0.0.1:9899",
+                target: proxyTarget,
                 changeOrigin: true,
+                ...(proxyAgent ? { agent: proxyAgent } : {}),
             },
         },
     },
@@ -140,12 +151,14 @@ export default defineConfig(({ command, mode }) => ({
         port: 3001,
         proxy: {
             "/api": {
-                target: process.env.VITE_CREATE_API_PROXY_TARGET || "http://127.0.0.1:9899",
+                target: proxyTarget,
                 changeOrigin: true,
+                ...(proxyAgent ? { agent: proxyAgent } : {}),
             },
             "/v1": {
-                target: process.env.VITE_CREATE_API_PROXY_TARGET || "http://127.0.0.1:9899",
+                target: proxyTarget,
                 changeOrigin: true,
+                ...(proxyAgent ? { agent: proxyAgent } : {}),
             },
         },
     },

@@ -69,7 +69,7 @@ export function CreateUsageModal({ open, onClose, session, keys }: { open: boole
             title: "类型",
             dataIndex: "request_type",
             width: 80,
-            render: (value: string) => <Tag className={cn("m-0", requestTypeClass(value))}>{requestTypeLabel(value)}</Tag>,
+            render: (value: string, row: CreateUsageLog) => <Tag className={cn("m-0", requestTypeClass(value, row))}>{requestTypeLabel(value, row)}</Tag>,
         },
         {
             title: "计费模式",
@@ -219,15 +219,20 @@ function LatencyCell({ row }: { row: CreateUsageLog }) {
     );
 }
 
-function requestTypeLabel(value?: string | null) {
+function isAsyncMediaUsage(row?: Pick<CreateUsageLog, "billing_mode" | "image_count" | "image_url">) {
+    return row?.billing_mode === "image" || row?.billing_mode === "video" || Number(row?.image_count || 0) > 0 || Boolean(row?.image_url);
+}
+
+function requestTypeLabel(value?: string | null, row?: Pick<CreateUsageLog, "billing_mode" | "image_count" | "image_url">) {
+    if (isAsyncMediaUsage(row)) return "异步";
     if (value === "async") return "异步";
     if (value === "sync") return "同步";
     if (value === "stream") return "流式";
     return value || "请求";
 }
 
-function requestTypeClass(value?: string | null) {
-    if (value === "async") return "border-cyan-300 bg-cyan-50 text-cyan-700 dark:border-cyan-800/60 dark:bg-cyan-950/50 dark:text-cyan-300";
+function requestTypeClass(value?: string | null, row?: Pick<CreateUsageLog, "billing_mode" | "image_count" | "image_url">) {
+    if (isAsyncMediaUsage(row) || value === "async") return "border-cyan-300 bg-cyan-50 text-cyan-700 dark:border-cyan-800/60 dark:bg-cyan-950/50 dark:text-cyan-300";
     if (value === "stream") return "border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-300";
     return "border-stone-300 bg-stone-50 text-stone-600 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-300";
 }

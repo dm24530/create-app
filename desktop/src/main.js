@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, protocol, safeStorage, session, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, protocol, safeStorage, screen, session, shell } = require("electron");
 const { autoUpdater } = require("electron-updater");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
@@ -334,10 +334,13 @@ async function chooseSaveDirectory(kind) {
 }
 
 async function createMainWindow() {
+  const workArea = screen.getPrimaryDisplay().workArea;
   mainWindow = new BrowserWindow({
     title: "Create",
-    width: 1440,
-    height: 920,
+    x: workArea.x,
+    y: workArea.y,
+    width: Math.min(1440, workArea.width),
+    height: Math.min(920, workArea.height),
     minWidth: 960,
     minHeight: 680,
     show: false,

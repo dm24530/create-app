@@ -2973,12 +2973,8 @@ function InfiniteCanvasPage() {
                     const taskConfig = { ...generationConfig, count: "1" };
                     const persistentTask = await submitPersistentImageTask(taskConfig, context.prompt, refs, { signal: controller.signal });
                     const pendingImageId = sourceNode.metadata?.primaryImageId || "__primary__";
-                    if (persistentTask) rememberPendingImageTask(projectId, nodeId, pendingImageId, persistentTask);
-                    const image = persistentTask
-                        ? await waitForPersistentImageTask(taskConfig, persistentTask, requestOptions).then((items) => items[0])
-                        : refs.length
-                          ? await requestEdit(taskConfig, context.prompt, refs, requestOptions).then((items) => items[0])
-                          : await requestGeneration(taskConfig, context.prompt, requestOptions).then((items) => items[0]);
+                    rememberPendingImageTask(projectId, nodeId, pendingImageId, persistentTask);
+                    const image = await waitForPersistentImageTask(taskConfig, persistentTask, requestOptions).then((items) => items[0]);
                     const displayUrl = image.previewDataUrl || image.dataUrl;
                     setNodes((prev) =>
                         prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, content: displayUrl, previewOnly: Boolean(image.previewDataUrl), cloudSourceObjectKey: image.objectKey, storageKey: undefined, naturalWidth: undefined, naturalHeight: undefined, bytes: undefined, mimeType: undefined, prompt: scene, model: generationConfig.model, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)),
@@ -3194,33 +3190,26 @@ function InfiniteCanvasPage() {
                                 };
                                 const taskConfig = { ...generationConfig, count: "1" };
                                 const persistentTask = await submitPersistentImageTask(taskConfig, effectivePrompt, requestReferenceImages, { signal: controller.signal });
-                                let image;
-                                if (persistentTask) {
-                                    rememberPendingImageTask(projectId, rootId, imageId, persistentTask, generationStartedAt);
-                                    setNodes((prev) =>
-                                        prev.map((node) =>
-                                            node.id === rootId
-                                                ? {
-                                                      ...node,
-                                                      metadata: {
-                                                          ...node.metadata,
-                                                          images: node.metadata?.images?.map((entry) =>
-                                                              entry.id === imageId
-                                                                  ? { ...entry, taskId: persistentTask.taskId, taskPollUrl: persistentTask.pollUrl, taskProvider: persistentTask.provider }
-                                                                  : entry,
-                                                          ),
-                                                      },
-                                                  }
-                                                : node,
-                                        ),
-                                    );
-                                    const generated = await waitForPersistentImageTask(taskConfig, persistentTask, requestOptions);
-                                    image = generated[0];
-                                } else {
-                                    image = requestReferenceImages.length
-                                        ? await requestEdit(taskConfig, effectivePrompt, requestReferenceImages, requestOptions).then((items) => items[0])
-                                        : await requestGeneration(taskConfig, effectivePrompt, requestOptions).then((items) => items[0]);
-                                }
+                                rememberPendingImageTask(projectId, rootId, imageId, persistentTask, generationStartedAt);
+                                setNodes((prev) =>
+                                    prev.map((node) =>
+                                        node.id === rootId
+                                            ? {
+                                                  ...node,
+                                                  metadata: {
+                                                      ...node.metadata,
+                                                      images: node.metadata?.images?.map((entry) =>
+                                                          entry.id === imageId
+                                                              ? { ...entry, taskId: persistentTask.taskId, taskPollUrl: persistentTask.pollUrl, taskProvider: persistentTask.provider }
+                                                              : entry,
+                                                      ),
+                                                  },
+                                              }
+                                            : node,
+                                    ),
+                                );
+                                const generated = await waitForPersistentImageTask(taskConfig, persistentTask, requestOptions);
+                                const image = generated[0];
                                 if (!image) throw new Error(t("apiErrors.noImageReturned"));
                                 const displayUrl = image.previewDataUrl || image.dataUrl;
                                 const item: CanvasNodeImage = {
@@ -3669,75 +3658,68 @@ function InfiniteCanvasPage() {
 
                 const taskConfig = { ...generationConfig, count: "1" };
                 const persistentTask = await submitPersistentImageTask(taskConfig, prompt, retryImages, { signal: controller.signal });
-                let image: GeneratedImageResult | undefined;
-                if (persistentTask) {
-                    rememberPendingImageTask(projectId, node.id, retryImageId, persistentTask, node.metadata?.generationStartedAt);
-                    setNodes((prev) =>
-                        prev.map((item) =>
-                            item.id === node.id
-                                ? {
-                                      ...item,
-                                      metadata: {
-                                          ...item.metadata,
-                                          images: item.metadata?.images?.map((entry) =>
-                                              entry.id === retryImageId
-                                                  ? { ...entry, taskId: persistentTask.taskId, taskPollUrl: persistentTask.pollUrl, taskProvider: persistentTask.provider }
-                                                  : entry,
-                                          ),
-                                      },
-                                  }
-                                : item,
-                        ),
-                    );
-                    const generated = await waitForPersistentImageTask(taskConfig, persistentTask, {
-                        signal: controller.signal,
-                        startedAt: generationStartedAt,
-                        onPreview: (previewImages) => {
-                            const preview = previewImages[0];
-                            if (!preview) return;
-                            setNodes((prev) =>
-                                prev.map((item) =>
-                                    item.id === node.id
-                                        ? {
-                                              ...item,
-                                              metadata: {
-                                                  ...item.metadata,
-                                                  status: NODE_STATUS_SUCCESS,
-                                                  errorDetails: undefined,
-                                                  content: item.metadata?.primaryImageId === retryImageId ? preview.dataUrl : item.metadata?.content,
-                                                  storageKey: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.storageKey,
-                                                  naturalWidth: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.naturalWidth,
-                                                  naturalHeight: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.naturalHeight,
-                                                  bytes: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.bytes,
-                                                  mimeType: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.mimeType,
-                                                  images: item.metadata?.images?.map((entry) =>
-                                                      entry.id === retryImageId
-                                                          ? {
-                                                                ...entry,
-                                                                status: NODE_STATUS_SUCCESS,
-                                                                content: preview.dataUrl,
-                                                                previewOnly: true,
-                                                                storageKey: undefined,
-                                                                naturalWidth: 0,
-                                                                naturalHeight: 0,
-                                                                bytes: 0,
-                                                                mimeType: "image/jpeg",
-                                                            }
-                                                          : entry,
-                                                  ),
-                                              },
-                                          }
-                                        : item,
-                                ),
-                            );
-                        },
-                    });
-                    image = generated[0];
-                } else {
-                    image = useReferenceImages
-                        ? await requestEdit(taskConfig, prompt, retryImages, { signal: controller.signal }).then((items) => items[0])
-                        : await requestGeneration(taskConfig, prompt, { signal: controller.signal }).then((items) => items[0]);
-                }
+                rememberPendingImageTask(projectId, node.id, retryImageId, persistentTask, node.metadata?.generationStartedAt);
+                setNodes((prev) =>
+                    prev.map((item) =>
+                        item.id === node.id
+                            ? {
+                                  ...item,
+                                  metadata: {
+                                      ...item.metadata,
+                                      images: item.metadata?.images?.map((entry) =>
+                                          entry.id === retryImageId
+                                              ? { ...entry, taskId: persistentTask.taskId, taskPollUrl: persistentTask.pollUrl, taskProvider: persistentTask.provider }
+                                              : entry,
+                                      ),
+                                  },
+                              }
+                            : item,
+                    ),
+                );
+                const generated = await waitForPersistentImageTask(taskConfig, persistentTask, {
+                    signal: controller.signal,
+                    startedAt: generationStartedAt,
+                    onPreview: (previewImages) => {
+                        const preview = previewImages[0];
+                        if (!preview) return;
+                        setNodes((prev) =>
+                            prev.map((item) =>
+                                item.id === node.id
+                                    ? {
+                                          ...item,
+                                          metadata: {
+                                              ...item.metadata,
+                                              status: NODE_STATUS_SUCCESS,
+                                              errorDetails: undefined,
+                                              content: item.metadata?.primaryImageId === retryImageId ? preview.dataUrl : item.metadata?.content,
+                                              storageKey: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.storageKey,
+                                              naturalWidth: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.naturalWidth,
+                                              naturalHeight: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.naturalHeight,
+                                              bytes: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.bytes,
+                                              mimeType: item.metadata?.primaryImageId === retryImageId ? undefined : item.metadata?.mimeType,
+                                              images: item.metadata?.images?.map((entry) =>
+                                                  entry.id === retryImageId
+                                                      ? {
+                                                            ...entry,
+                                                            status: NODE_STATUS_SUCCESS,
+                                                            content: preview.dataUrl,
+                                                            previewOnly: true,
+                                                            storageKey: undefined,
+                                                            naturalWidth: 0,
+                                                            naturalHeight: 0,
+                                                            bytes: 0,
+                                                            mimeType: "image/jpeg",
+                                                        }
+                                                      : entry,
+                                              ),
+                                          },
+                                      }
+                                    : item,
+                            ),
+                        );
+                    },
+                });
+                const image = generated[0];
                 if (!image) throw new Error(t("apiErrors.noImageReturned"));
                 const previewDataUrl = image.previewDataUrl;
                 if (previewDataUrl) {

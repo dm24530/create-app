@@ -59,18 +59,26 @@ export async function createRequest<T>(path: string, options: CreateRequestOptio
     }
 
     let response: Response;
+    const method = String(init.method || "GET").toUpperCase();
+    const canRetryNetworkError = method === "GET" || method === "HEAD";
     try {
-        response = await fetch(/^https?:\/\//i.test(path) ? path : createApiUrl(path), {
-            ...init,
-            credentials: "include",
-            headers: requestHeaders,
-            signal: timeoutController?.signal || callerSignal,
-        });
-    } catch (error) {
-        if (timedOut) {
-            throw new CreateApiError("请求超时，请检查网络或服务器状态后重试");
+        for (let attempt = 0; ; attempt += 1) {
+            try {
+                response = await fetch(/^https?:\/\//i.test(path) ? path : createApiUrl(path), {
+                    ...init,
+                    credentials: "include",
+                    headers: requestHeaders,
+                    signal: timeoutController?.signal || callerSignal,
+                });
+                break;
+            } catch (error) {
+                if (timedOut) {
+                    throw new CreateApiError("请求超时，请检查网络或服务器状态后重试");
+                }
+                if (!canRetryNetworkError || attempt > 0 || callerSignal?.aborted) throw error;
+                await new Promise((resolve) => setTimeout(resolve, 250));
+            }
         }
-        throw error;
     } finally {
         if (timeoutId) clearTimeout(timeoutId);
         callerSignal?.removeEventListener("abort", abortFromCaller);

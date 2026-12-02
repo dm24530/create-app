@@ -35,6 +35,11 @@ const devUrl = process.env.CREATE_CANVAS_DEV_URL || "http://127.0.0.1:3003";
     await page.getByRole("button", { name: "使用记录", exact: true }).dispatchEvent("click");
     await page.waitForFunction(() => document.body.innerText.includes("请求数"), null, { timeout: 15000 });
     await page.waitForFunction(() => document.body.innerText.includes("gpt-image-2"), null, { timeout: 15000 });
+    const usageModal = page.locator(".ant-modal").filter({ hasText: "使用记录" });
+    await usageModal.waitFor({ state: "visible", timeout: 15000 });
+    const usageText = await usageModal.innerText();
+    if (!usageText.includes("异步")) throw new Error(`media usage records should display async: ${usageText}`);
+    if (usageText.includes("同步")) throw new Error(`media usage records should not display sync: ${usageText}`);
     await page.keyboard.press("Escape");
 
     console.log("MOCK_ACCOUNT_PANELS_OK");

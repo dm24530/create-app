@@ -17,7 +17,7 @@ import { encodeChannelModel, modelCapabilityOf, modelOptionName, useConfigStore,
 import { nanoid } from "nanoid";
 import { autoSaveGeneratedFile, deleteGeneratedFile, generatedFileExtension, readGeneratedFileAsset, saveGeneratedFile } from "@/lib/desktop-save";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
-import { requestEdit, requestGeneration, submitPersistentImageTask, waitForPersistentImageTask } from "@/services/api/image";
+import { submitPersistentImageTask, waitForPersistentImageTask } from "@/services/api/image";
 import { deleteStoredImages, ensureImagePreview, getImageBlob, getImagePreviewRevision, prepareReferenceImagesForRequest, previewUrlFor, resolveImageUrl, setImageBlob, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { saveClientRequestTiming } from "@/services/client-request-timing";
 import { createUserWorkbenchLogStore } from "@/services/workbench-log-storage";
@@ -746,11 +746,7 @@ export default function ImagePage() {
                 },
             };
             const persistentTask = await submitPersistentImageTask(snapshot.config, snapshot.text, requestReferences, requestOptions);
-            const result = persistentTask
-                ? await waitForPersistentImageTask(snapshot.config, persistentTask, requestOptions)
-                : requestReferences.length
-                  ? await requestEdit(snapshot.config, snapshot.text, requestReferences, requestOptions)
-                  : await requestGeneration(snapshot.config, snapshot.text, requestOptions);
+            const result = await waitForPersistentImageTask(snapshot.config, persistentTask, requestOptions);
             const requestCompletedAt = performance.now();
             const generationDurationMs = requestCompletedAt - requestStartedAt;
             const totalDurationMs = requestCompletedAt - prepareStartedAt;
@@ -924,7 +920,7 @@ export default function ImagePage() {
         <div className="flex h-full flex-col overflow-hidden bg-stone-50 text-stone-900 dark:bg-stone-950 dark:text-stone-100" data-testid="image-workbench">
             <main className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:overflow-hidden" style={layoutStyle}>
                 <section className="workbench-split-grid grid gap-3 lg:min-h-0 lg:overflow-hidden">
-                    <div ref={workbenchPanelRef} className="thin-scrollbar flex min-w-0 flex-col rounded-xl border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto [&>*]:shrink-0">
+                    <div ref={workbenchPanelRef} className="order-first thin-scrollbar flex min-w-0 flex-col rounded-xl border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:col-start-1 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto [&>*]:shrink-0">
                         <h1 className="text-[26px] font-semibold leading-8 tracking-tight text-stone-950 dark:text-stone-100">{t("imageWorkbench.title")}</h1>
 
                         <div className="mt-3 flex items-center gap-2">
@@ -1267,7 +1263,7 @@ export default function ImagePage() {
                     </div>
 
                     <PanelResizeHandle
-                        className="hidden xl:flex"
+                        className="hidden lg:col-start-2 lg:row-start-1 lg:flex"
                         label="调整工作台宽度"
                         getWidth={() => workbenchPanelRef.current?.getBoundingClientRect().width || workbenchPanelWidth}
                         minWidth={360}
@@ -1275,7 +1271,7 @@ export default function ImagePage() {
                         onWidthChange={setWorkbenchPanelWidth}
                     />
 
-                    <div className="thin-scrollbar min-w-0 rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto lg:p-5">
+                    <div className="order-last thin-scrollbar min-w-0 rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:col-start-3 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto lg:p-5">
                         <div className="mb-4 flex items-center justify-between gap-3">
                             <h2 className="text-xl font-semibold">{t("workbench.results")}</h2>
                             <Button size="small" icon={<History className="size-3.5" />} onClick={() => setLogsOpen(true)}>

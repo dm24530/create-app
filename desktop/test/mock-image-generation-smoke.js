@@ -69,12 +69,32 @@ async function loginIfNeeded(page) {
   let app = await launch({ userData, settingsPath });
   try {
     const page = await app.firstWindow();
+    const imageRequests = [];
+    const consoleErrors = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    page.on("pageerror", (error) => consoleErrors.push(error.message));
+    page.on("request", (request) => {
+      if (/\/v1\/images\//.test(request.url())) imageRequests.push(`${request.method()} ${request.url()}`);
+    });
     await loginIfNeeded(page);
     await page.locator("textarea").first().fill(promptText);
     await page.getByRole("button", { name: "开始生成", exact: true }).click();
     const savedPath = await waitForGeneratedFile(settings.imageDir);
     const bytes = fs.readFileSync(savedPath);
     if (bytes.length < 8 || bytes[0] !== 0x89 || bytes.subarray(1, 4).toString("ascii") !== "PNG") throw new Error("saved image is not a PNG");
+    const hasAsyncSubmit = imageRequests.some((entry) => entry.startsWith("POST ") && entry.includes("/v1/images/generations/async"));
+    const hasTaskPoll = imageRequests.some((entry) => entry.startsWith("GET ") && entry.includes("/v1/images/tasks/"));
+    const hasSyncImageRequest = imageRequests.some((entry) => /\/v1\/images\/(generations|edits)(?:\?|$)/.test(entry));
+    if (!hasAsyncSubmit) throw new Error(`missing async image submission: ${JSON.stringify(imageRequests)}`);
+    if (!hasTaskPoll) throw new Error(`missing image task polling: ${JSON.stringify(imageRequests)}`);
+    if (hasSyncImageRequest) throw new Error(`unexpected synchronous image request: ${JSON.stringify(imageRequests)}`);
+    console.log("IMAGE_ASYNC_REQUESTS", JSON.stringify(imageRequests));
+    const screenshotPath = path.join(root, "image-async-success.png");
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    console.log("IMAGE_ASYNC_SCREENSHOT", screenshotPath);
+    if (consoleErrors.length) throw new Error(`console errors: ${JSON.stringify(consoleErrors)}`);
     console.log("IMAGE_SAVED", savedPath, bytes.length);
   } finally {
     await app.close();

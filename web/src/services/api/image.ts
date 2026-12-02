@@ -14,7 +14,7 @@ import { shouldSkipClientImageNormalization } from "@/lib/image-normalization-po
 import { imageOutputMimeType, normalizeImageBackground, normalizeImageOutputFormat } from "@/lib/image-output-format";
 import type { ReferenceImage } from "@/types/image";
 import { reportCanvasImageDisplay } from "@/services/image-display";
-import { isLocalImagePassthrough, localImagePassthroughHeaders } from "@/lib/local-image-passthrough";
+import { localImagePassthroughHeaders } from "@/lib/local-image-passthrough";
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
@@ -125,15 +125,13 @@ const IMAGE_MIN_PIXELS = 655360;
 const IMAGE_MAX_PIXELS = 8294400;
 const IMAGE_MAX_EDGE = 3840;
 const IMAGE_MAX_RATIO = 3;
-// 与 image-storage 的下载超时保持一致，避免接口挂起时节点一直停在生成中。
-const IMAGE_REQUEST_TIMEOUT_MS = 4 * 60_000;
 // Async submission must upload the full request body before the server can
 // return a task. Reference images may legitimately take longer than 30 seconds
 // on mobile or tunneled connections; timing out here looked like a server-side
 // body parsing failure because the browser closed the upload mid-request.
 const IMAGE_TASK_SUBMIT_TIMEOUT_MS = 3 * 60_000;
 const IMAGE_MODEL_READ_TIMEOUT_MS = 15_000;
-const GEMINI_IMAGE_REQUEST_CONCURRENCY = 12;
+const IMAGE_TASK_REQUEST_CONCURRENCY = 12;
 
 const GEMINI_SUPPORTED_RATIOS = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"];
 
@@ -466,12 +464,12 @@ function aiApiUrl(config: AiConfig, path: string) {
     return buildApiUrl(config.baseUrl, path);
 }
 
-function aiHeaders(config: AiConfig, contentType?: string, clientRequestId?: string) {
+function aiHeaders(config: AiConfig, contentType?: string, clientRequestId?: string, includeLocalPassthrough = true) {
     return {
         Authorization: `Bearer ${config.apiKey}`,
         ...(contentType ? { "Content-Type": contentType } : {}),
         ...(clientRequestId ? { "X-Client-Request-ID": clientRequestId } : {}),
-        ...localImagePassthroughHeaders(),
+        ...(includeLocalPassthrough ? localImagePassthroughHeaders() : {}),
     };
 }
 
@@ -903,32 +901,6 @@ function parseGeminiToolResponse(payload: GeminiPayload): ToolResponseResult {
     return { content, toolCalls };
 }
 
-async function requestGeminiImages(config: AiConfig, prompt: string, references: ReferenceImage[], count: number, options?: RequestOptions): Promise<GeneratedImageResult[]> {
-    const prepared = await prepareImageRequestDataUrls(references, options);
-    const requests = await mapWithConcurrency(Array.from({ length: count }, (_, index) => index), GEMINI_IMAGE_REQUEST_CONCURRENCY, () => requestGeminiImagesOnce(config, prompt, prepared, options));
-    return requests.flat();
-}
-
-async function requestGeminiImagesOnce(config: AiConfig, prompt: string, references: PreparedImageRequest[], options?: RequestOptions) {
-    const parts: GeminiPart[] = [{ text: prompt }, ...references.map((image) => toGeminiImagePart(image.dataUrl))];
-    const request = {
-        ...toGeminiBody(config, [{ role: "user", content: prompt }], { generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...resolveGeminiImageConfig(config) } }),
-        contents: [{ role: "user", parts }],
-    };
-    const asyncResult = isLocalImagePassthrough() ? null : await requestGeminiImagesAsync(config, request, options);
-    if (asyncResult) return asyncResult;
-    try {
-        const response = await axios.post<GeminiPayload>(
-            geminiApiUrl(config, "generateContent"),
-            request,
-            { headers: geminiHeaders(config, options?.clientRequestId), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS },
-        );
-        return parseGeminiImagePayload(response.data);
-    } catch (error) {
-        throw new Error(readAxiosError(error, apiText("requestFailed")));
-    }
-}
-
 type AsyncImageTaskResponse = {
     id?: string;
     task_id?: string;
@@ -953,8 +925,7 @@ export async function submitPersistentImageTask(
     prompt: string,
     references: ReferenceImage[],
     options?: RequestOptions,
-): Promise<PersistentImageTask | null> {
-    if (isLocalImagePassthrough()) return null;
+): Promise<PersistentImageTask> {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
     const requestPrompt = buildImageReferencePromptText(prompt, references);
     if (requestConfig.apiFormat === "gemini" || isGeminiImageModel(requestConfig.model)) {
@@ -1043,32 +1014,38 @@ async function submitAsyncImageTask(
     contentType: string,
     provider: "gemini" | "openai",
     options?: RequestOptions,
-): Promise<PersistentImageTask | null> {
+): Promise<PersistentImageTask> {
+    const idempotencyKey = nanoid();
     let response;
     try {
-        response = await axios.post<AsyncImageTaskResponse>(
-            aiApiUrl(config, path),
-            data,
-            {
-                headers: {
-                    ...aiHeaders(config, contentType || undefined, options?.clientRequestId),
-                    "Idempotency-Key": nanoid(),
+        response = await postWithTransportRetry(
+            () => axios.post<AsyncImageTaskResponse>(
+                aiApiUrl(config, path),
+                data,
+                {
+                    headers: {
+                        ...aiHeaders(config, contentType || undefined, options?.clientRequestId, false),
+                        "Idempotency-Key": idempotencyKey,
+                    },
+                    signal: options?.signal,
+                    timeout: IMAGE_TASK_SUBMIT_TIMEOUT_MS,
+                    validateStatus: () => true,
                 },
-                signal: options?.signal,
-                timeout: IMAGE_TASK_SUBMIT_TIMEOUT_MS,
-                validateStatus: () => true,
-            },
+            ),
+            true,
         );
     } catch (error) {
         if (axios.isCancel(error)) throw error;
         if (axios.isAxiosError(error)) {
             const status = error.response?.status;
-            if (status === 404 || status === 405 || status === 501) return null;
+            if (status === 404 || status === 405 || status === 501) throw asyncImageTaskUnsupported(status);
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
         throw error;
     }
-    if (response.status === 404 || response.status === 405 || response.status === 501) return null;
+    if (response.status === 404 || response.status === 405 || response.status === 501) {
+        throw asyncImageTaskUnsupported(response.status);
+    }
     if (response.status < 200 || response.status >= 300) {
         throw new Error(readApiErrorMessage(response.data) || readStatusError(response.status, apiText("requestFailed")));
     }
@@ -1078,46 +1055,8 @@ async function submitAsyncImageTask(
     return { taskId, pollUrl: resolvePollURL(config, pollUrl), provider };
 }
 
-async function requestGeminiImagesAsync(
-    config: AiConfig,
-    request: Record<string, unknown>,
-    options?: RequestOptions,
-) {
-    let submit
-    try {
-        submit = await axios.post<AsyncImageTaskResponse>(
-            aiApiUrl(config, "/images/generations/async"),
-            {
-                model: config.model,
-                request,
-                output_format: normalizeImageOutputFormat(config.outputFormat),
-            },
-            {
-                headers: {
-                    ...aiHeaders(config, "application/json", options?.clientRequestId),
-                    "Idempotency-Key": nanoid(),
-                },
-                signal: options?.signal,
-                timeout: IMAGE_TASK_SUBMIT_TIMEOUT_MS,
-                validateStatus: () => true,
-            },
-        )
-    } catch (error) {
-        if (axios.isCancel(error)) throw error
-        if (axios.isAxiosError(error)) {
-            const status = error.response?.status
-            if (status === 404 || status === 405 || status === 501) return null
-            throw new Error(readAxiosError(error, apiText("requestFailed")))
-        }
-        throw error
-    }
-    if (submit.status === 404 || submit.status === 405 || submit.status === 501) return null
-    if (submit.status < 200 || submit.status >= 300) {
-        throw new Error(readApiErrorMessage(submit.data) || readStatusError(submit.status, apiText("requestFailed")))
-    }
-    const task = submit.data
-    if (!task?.poll_url) throw new Error(apiText("requestFailed"))
-    return pollImageTask(config, resolvePollURL(config, task.poll_url), options, String(task.id || ""))
+function asyncImageTaskUnsupported(status?: number) {
+    return new Error(apiText("imageAsyncUnsupported", { status: status || "unknown" }));
 }
 
 function resolvePollURL(config: AiConfig, pollURL: string) {
@@ -1140,7 +1079,7 @@ async function pollImageTask(
         let response
         try {
             response = await axios.get<AsyncImageTaskResponse>(url, {
-                headers: aiHeaders(config),
+                headers: aiHeaders(config, undefined, undefined, false),
                 signal: options?.signal,
                 timeout: Math.min(30_000, Math.max(1, deadline - Date.now())),
             })
@@ -1222,20 +1161,23 @@ function waitForAsyncImagePoll(delay: number, signal?: AbortSignal) {
     })
 }
 
-function parseGeminiImagePayload(payload: GeminiPayload) {
-    validateGeminiPayload(payload);
-    const images =
-        payload.candidates
-            ?.flatMap((candidate) => candidate.content?.parts || [])
-            .map((part) => {
-                const inlineData = part.inlineData || (part.inline_data ? { mimeType: part.inline_data.mimeType || part.inline_data.mime_type, data: part.inline_data.data } : undefined);
-                if (inlineData?.data) return `data:${inlineData.mimeType || "image/png"};base64,${inlineData.data}`;
-                return part.fileData?.fileUri || null;
-            })
-            .filter((value): value is string => Boolean(value))
-            .map((dataUrl) => ({ id: nanoid(), dataUrl })) || [];
-    if (!images.length) throw new Error(apiText("geminiNoImage"));
-    return images;
+async function requestPersistentImages(
+    config: AiConfig,
+    prompt: string,
+    references: ReferenceImage[],
+    options?: RequestOptions,
+) {
+    const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const taskConfig = { ...config, count: "1" };
+    const results = await mapWithConcurrency(
+        Array.from({ length: count }, (_, index) => index),
+        IMAGE_TASK_REQUEST_CONCURRENCY,
+        async () => {
+            const task = await submitPersistentImageTask(taskConfig, prompt, references, options);
+            return waitForPersistentImageTask(taskConfig, task, options);
+        },
+    );
+    return results.flat();
 }
 
 export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
@@ -1265,57 +1207,21 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
     }
-    if (requestConfig.apiFormat === "gemini" || isGeminiImageModel(requestConfig.model)) {
-        try {
-            return normalizeGeneratedImages(
-                await requestGeminiImages(requestConfig, prompt, [], n, options),
-                outputFormat,
-            );
-        } catch (error) {
-            throw new Error(readAxiosError(error, apiText("requestFailed")));
-        }
-    }
-    const quality = normalizeQuality(config.quality);
-    const requestSize = resolveRequestSize(config.size);
-    try {
-        const response = await postWithTransportRetry(
-            () => axios.post<ImageApiResponse>(
-                aiApiUrl(requestConfig, "/images/generations"),
-                {
-                    model: requestConfig.model,
-                    prompt: withSystemPrompt(requestConfig, prompt),
-                    n,
-                    ...(quality ? { quality } : {}),
-                    ...(requestSize ? { size: requestSize } : {}),
-                    ...(background ? { background } : {}),
-                    // gpt-image models reject response_format; they always return b64.
-                    ...(/gpt-image/.test(requestConfig.model) ? {} : { response_format: "b64_json" }),
-                    output_format: outputFormat,
-                },
-                {
-                    headers: aiHeaders(requestConfig, "application/json", options?.clientRequestId),
-                    signal: options?.signal,
-                    timeout: IMAGE_REQUEST_TIMEOUT_MS,
-                },
-            ),
-            Boolean(options?.clientRequestId),
-        );
-        const images = await parseImagePayload(response.data, outputFormat);
-        return normalizeGeneratedImages(images, outputFormat);
-    } catch (error) {
-        throw new Error(readAxiosError(error, apiText("requestFailed")));
-    }
+    return normalizeGeneratedImages(
+        await requestPersistentImages(requestConfig, prompt, [], options),
+        outputFormat,
+    );
 }
 
 export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions): Promise<GeneratedImageResult[]> {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
     const n = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
-    const requestPrompt = buildImageReferencePromptText(prompt, references);
     const script = resolveModelScript(config, config.model || config.imageModel);
     const outputFormat = normalizeImageOutputFormat(config.outputFormat);
     const background = normalizeImageBackground(requestConfig.model, config.background, outputFormat);
-    const preparedReferences = references.length ? await prepareImageRequestDataUrls(references, options) : [];
     if (script) {
+        const requestPrompt = buildImageReferencePromptText(prompt, references);
+        const preparedReferences = references.length ? await prepareImageRequestDataUrls(references, options) : [];
         const quality = normalizeQuality(config.quality);
         const requestSize = resolveRequestSize(config.size);
         const refs = preparedReferences.map((image) => image.dataUrl);
@@ -1337,56 +1243,10 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
     }
-    if (requestConfig.apiFormat === "gemini" || isGeminiImageModel(requestConfig.model)) {
-        try {
-            return normalizeGeneratedImages(
-                await requestGeminiImages(requestConfig, requestPrompt, references, n, options),
-                outputFormat,
-            );
-        } catch (error) {
-            throw new Error(readAxiosError(error, apiText("requestFailed")));
-        }
-    }
-
-    const quality = normalizeQuality(config.quality);
-    const requestSize = resolveRequestSize(config.size);
-    const formData = new FormData();
-    formData.set("model", requestConfig.model);
-    formData.set("prompt", withSystemPrompt(requestConfig, requestPrompt));
-    formData.set("n", String(n));
-    // gpt-image models reject response_format; they always return b64.
-    if (!/gpt-image/.test(requestConfig.model)) {
-        formData.set("response_format", "b64_json");
-    }
-    formData.set("output_format", outputFormat);
-    if (quality) {
-        formData.set("quality", quality);
-    }
-    if (requestSize) {
-        formData.set("size", requestSize);
-    }
-    if (background) {
-        formData.set("background", background);
-    }
-    const files = preparedReferences.map((image, index) => dataUrlToFile({
-        id: `reference-${index}`,
-        name: `reference-${index + 1}.${image.mimeType.includes("jpeg") ? "jpg" : image.mimeType.includes("webp") ? "webp" : "png"}`,
-        type: image.mimeType,
-        dataUrl: image.dataUrl,
-    }));
-    const imageField = files.length > 1 ? "image[]" : "image";
-    files.forEach((file) => formData.append(imageField, file));
-
-    try {
-        const response = await postWithTransportRetry(
-            () => axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/edits"), formData, { headers: aiHeaders(requestConfig, undefined, options?.clientRequestId), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS }),
-            Boolean(options?.clientRequestId),
-        );
-        const images = await parseImagePayload(response.data, outputFormat);
-        return normalizeGeneratedImages(images, outputFormat);
-    } catch (error) {
-        throw new Error(readAxiosError(error, apiText("requestFailed")));
-    }
+    return normalizeGeneratedImages(
+        await requestPersistentImages(requestConfig, prompt, references, options),
+        outputFormat,
+    );
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: RequestOptions) {
