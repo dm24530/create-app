@@ -10,7 +10,11 @@ import type { GeneratedImage, ImageGenerationLog, ImageGenerationLogConfig } fro
 
 export const MAX_IMAGE_WORKBENCH_LOGS = 100;
 
-export async function readImageLogs(logStore: LocalForage, ensureMigrated: () => Promise<unknown>) {
+export async function readImageLogs(
+    logStore: LocalForage,
+    ensureMigrated: () => Promise<unknown>,
+    options: { throwOnError?: boolean } = {},
+) {
     if (typeof window === "undefined") return [];
     try {
         await ensureMigrated();
@@ -28,9 +32,31 @@ export async function readImageLogs(logStore: LocalForage, ensureMigrated: () =>
             return log;
         }));
         return logs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    } catch {
+    } catch (error) {
+        if (options.throwOnError) throw error;
         return [];
     }
+}
+
+export function removeImagesFromLogs(logs: ImageGenerationLog[], imageIds: Iterable<string>): ImageGenerationLog[] {
+    const ids = new Set(imageIds);
+    if (!ids.size) return logs;
+    return logs.flatMap((log) => {
+        if (!log.images.some((image) => ids.has(image.id))) return [log];
+        const images = log.images.filter((image) => !ids.has(image.id));
+        if (!images.length) return [];
+        return [{
+            ...log,
+            images,
+            successCount: images.length,
+            imageCount: images.length,
+            status: "success" as const,
+        }];
+    });
+}
+
+export function removeImageFromLogs(logs: ImageGenerationLog[], imageId: string): ImageGenerationLog[] {
+    return removeImagesFromLogs(logs, [imageId]);
 }
 
 export async function pruneImageLogs(logStore: LocalForage, ensureMigrated: () => Promise<unknown>, maxLogs = MAX_IMAGE_WORKBENCH_LOGS) {

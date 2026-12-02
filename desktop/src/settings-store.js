@@ -9,6 +9,12 @@ function normalizeDirectory(raw, fieldName) {
   return path.normalize(value);
 }
 
+function normalizeOptionalDirectory(raw) {
+  const value = String(raw || "").trim();
+  if (!value || !path.isAbsolute(value)) return "";
+  return path.normalize(value);
+}
+
 function createDefaultSettings({ picturesPath, downloadsPath, env = process.env }) {
   return {
     settingsVersion: SETTINGS_VERSION,
@@ -17,6 +23,7 @@ function createDefaultSettings({ picturesPath, downloadsPath, env = process.env 
     canvasDir: path.join(picturesPath, "Create", "Canvas"),
     otherDir: path.join(downloadsPath, "Create"),
     openFolderAfterSave: false,
+    lastSaveDirs: { image: "", video: "", canvas: "", other: "" },
   };
 }
 
@@ -36,6 +43,12 @@ function validateSettings(settings) {
     canvasDir: normalizeDirectory(settings.canvasDir, "Canvas directory"),
     otherDir: normalizeDirectory(settings.otherDir, "Other download directory"),
     openFolderAfterSave: Boolean(settings.openFolderAfterSave),
+    lastSaveDirs: {
+      image: normalizeOptionalDirectory(settings.lastSaveDirs?.image),
+      video: normalizeOptionalDirectory(settings.lastSaveDirs?.video),
+      canvas: normalizeOptionalDirectory(settings.lastSaveDirs?.canvas),
+      other: normalizeOptionalDirectory(settings.lastSaveDirs?.other),
+    },
   };
 }
 

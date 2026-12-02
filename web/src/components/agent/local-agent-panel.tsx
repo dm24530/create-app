@@ -19,7 +19,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentModel, type AgentPendingApproval, type AgentPendingToolCall, type AgentPermissionMode, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
-import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
+import { summarizeCanvasAgentChanges, type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
 import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, postCodexApproval, postState, postToolResult } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
@@ -41,7 +41,7 @@ import {
     formatAgentPlan,
     formatBytes,
     bindPendingTurnMessages,
-    isCanvasWriteTool,
+    isAgentWriteTool,
     isConnectionErrorMessage,
     isCurrentThreadEvent,
     isReasoningSummary,
@@ -791,7 +791,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     };
 
     const handleToolCall = async (endpoint: string, token: string, payload: AgentPendingToolCall) => {
-        if (confirmToolsRef.current && isCanvasWriteTool(payload.name)) {
+        if (confirmToolsRef.current && isAgentWriteTool(payload.name)) {
             if (pendingToolRef.current) {
                 await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, error: rt("pendingCanvasTool") });
                 return;
@@ -808,9 +808,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         if (isSiteTool(payload.name)) {
             try {
                 addEventLog(toolName(payload.name), payload, payload);
-                const result = await runSiteTool(payload.name, payload.input || {}, navigate, { canvasSnapshot: canvasContextRef.current?.snapshot || null });
-                await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, result });
-                addEventLog(rt("toolCompleted", { tool: toolName(payload.name) }), result, result);
+                const execution = await runSiteTool(payload.name, payload.input || {}, navigate, { canvasSnapshot: canvasContextRef.current?.snapshot || null, applyOps: canvasContextRef.current?.applyOps });
+                if (execution.canvasSnapshot) await postState(endpoint, token, clientIdRef.current, execution.canvasSnapshot);
+                await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, result: execution.result });
+                addEventLog(rt("toolCompleted", { tool: toolName(payload.name) }), execution.result, execution.result);
+                return;
             } catch (error) {
                 const message = error instanceof Error ? error.message : rt("toolExecutionFailed");
                 await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, error: message });
@@ -829,18 +831,24 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             } else if (payload.name === "canvas_apply_ops") {
                 const context = canvasContextRef.current;
                 if (!context) throw new Error(rt("openCanvasFirst"));
-                result = context.applyOps(appliedOps);
-                void postState(endpoint, token, clientIdRef.current, result as CanvasAgentSnapshot);
+                const before = context.snapshot;
+                const after = context.applyOps(appliedOps);
+                result = { ok: true, changeSummary: summarizeCanvasAgentChanges(before, after, appliedOps) };
+                await postState(endpoint, token, clientIdRef.current, after);
             } else if (payload.name === "canvas_create_attachment_nodes") {
                 const context = canvasContextRef.current;
                 if (!context) throw new Error(rt("openCanvasFirst"));
                 appliedOps = await attachmentNodeOps(endpoint, token, clientIdRef.current, payload.input?.nodes);
-                result = context.applyOps(appliedOps);
-                await postState(endpoint, token, clientIdRef.current, result as CanvasAgentSnapshot);
-            } else {
+                const before = context.snapshot;
+                const after = context.applyOps(appliedOps);
+                result = { ok: true, changeSummary: summarizeCanvasAgentChanges(before, after, appliedOps) };
+                await postState(endpoint, token, clientIdRef.current, after);
+            } else if (payload.name === "canvas_get_state" || payload.name === "canvas_get_nodes" || payload.name === "canvas_list_references") {
                 const snapshot = canvasContextRef.current?.snapshot;
                 if (!snapshot) throw new Error(rt("openCanvasFirst"));
                 result = snapshot;
+            } else {
+                throw new Error(`未知 Agent 工具：${payload.name}`);
             }
             await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, result });
             addEventLog(rt("toolCompleted", { tool: toolName(payload.name) }), result, result);

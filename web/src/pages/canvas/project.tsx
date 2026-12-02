@@ -62,6 +62,7 @@ import {
 } from "@/services/canvas-cloud";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
 import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
+import { useProductDetailCanvasSync } from "@/pages/canvas/hooks/use-product-detail-canvas-sync";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { isCanvasProjectDeleted, mergeCanvasProjectContents, reconcileCanvasProjectOnOpen } from "@/lib/canvas/canvas-project-sync";
 import { applyGeneratedVideo, canvasNodeImageIsPreviewOnly, hasPendingCloudAsset, measureFocusFrame, persistGeneratedCanvasImage, persistGeneratedCanvasVideo, VIDEO_NODE_MAX_HEIGHT, VIDEO_NODE_MAX_WIDTH } from "@/lib/canvas/canvas-project-helpers";
@@ -1344,6 +1345,8 @@ function InfiniteCanvasPage() {
         setContextMenu,
     });
 
+    useProductDetailCanvasSync({ projectId, title: currentProject?.title || "", nodes, connections, viewport });
+
     const { pluginHost, renderPluginPanel, buildNodeToolbarItems } = usePluginHost({
         effectiveConfig,
         isAiConfigReady,
@@ -2366,7 +2369,8 @@ function InfiniteCanvasPage() {
                 : null;
             const media = blob || await resolveGeneratedImageBlob({ dataUrl: node.metadata.content, storageKey: node.metadata.storageKey, mimeType });
             const filename = `canvas-${node.type}-${node.id}.${kind === "video" ? "mp4" : kind === "other" ? audioExtension(mimeType) : imageExtension(mimeType || node.metadata.content)}`;
-            const saved = await saveGeneratedFile(media, "canvas", mimeType || media.type, filename, { canvasFolder: canvasAssetFolderRef.current });
+            const saved = await saveGeneratedFile(media, "canvas", mimeType || media.type, filename, { canvasFolder: canvasAssetFolderRef.current, promptForSaveDialog: true });
+            if (saved.canceled) return;
             message.success(saved.savePath ? t("canvas.node.savedTo", { path: saved.savePath }) : t("canvas.node.downloadStarted"));
         } catch (error) {
             console.error("Canvas image download failed", error);
@@ -2384,7 +2388,8 @@ function InfiniteCanvasPage() {
         try {
             const mimeType = image.mimeType || "image/png";
             const media = await resolveGeneratedImageBlob({ dataUrl: image.content, storageKey: image.storageKey, mimeType });
-            const saved = await saveGeneratedFile(media, "canvas", mimeType || media.type, `canvas-image-${node.id}-${image.id}.${imageExtension(mimeType || image.content)}`, { canvasFolder: canvasAssetFolderRef.current });
+            const saved = await saveGeneratedFile(media, "canvas", mimeType || media.type, `canvas-image-${node.id}-${image.id}.${imageExtension(mimeType || image.content)}`, { canvasFolder: canvasAssetFolderRef.current, promptForSaveDialog: true });
+            if (saved.canceled) return;
             message.success(saved.savePath ? t("canvas.node.savedTo", { path: saved.savePath }) : t("canvas.node.downloadStarted"));
         } catch (error) {
             console.error("Canvas batch image download failed", error);

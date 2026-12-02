@@ -29,6 +29,27 @@ describe("desktop generated-file save", () => {
         expect(payload.data).toBeInstanceOf(ArrayBuffer);
     });
 
+    it("asks Electron for a native save dialog during manual download", async () => {
+        const saveBridge = vi.fn().mockResolvedValue({ canceled: true });
+        Object.assign(window, {
+            createDesktop: {
+                isDesktop: true,
+                getSaveSettings: vi.fn(),
+                saveSaveSettings: vi.fn(),
+                chooseSaveDirectory: vi.fn(),
+                openSaveFolder: vi.fn(),
+                saveGeneratedFile: saveBridge,
+            },
+        });
+
+        const blob = new Blob(["image-bytes"], { type: "image/png" });
+        await expect(saveGeneratedFile(blob, "image", "image/png", "image-1.png", { promptForSaveDialog: true })).resolves.toEqual({ canceled: true });
+        expect(saveBridge).toHaveBeenCalledWith(expect.objectContaining({
+            kind: "image",
+            filename: "image-1.png",
+            promptForSaveDialog: true,
+        }));
+    });
     it("deletes a generated file through the desktop bridge", async () => {
         const bridge = vi.fn().mockResolvedValue({ deleted: true, savePath: "C:\\images\\image-1.png" });
         Object.assign(window, {

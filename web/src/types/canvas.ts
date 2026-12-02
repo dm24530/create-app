@@ -1,3 +1,5 @@
+import type { ProductCopyBlock, ProductDetailPlatform, ProductPageRole } from "@/types/product-detail";
+
 export type Position = {
     x: number;
     y: number;
@@ -106,6 +108,13 @@ export type CanvasNodeMetadata = {
     videoTaskId?: string;
     videoTaskProvider?: "openai" | "gemini";
     groupId?: string;
+    productDetailProjectId?: string;
+    productDetailPageId?: string;
+    productDetailPageRole?: ProductPageRole;
+    productDetailPageOrder?: number;
+    productDetailCopy?: ProductCopyBlock[];
+    productDetailPlatform?: ProductDetailPlatform;
+    productDetailCanvasGroupId?: string;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
 };
 

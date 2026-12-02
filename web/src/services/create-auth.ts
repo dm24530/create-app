@@ -36,6 +36,7 @@ export type CreateUser = {
     role: "admin" | "user" | string;
     balance?: number;
     status?: string;
+    allowed_groups?: number[];
 };
 
 export type CreateSession = {

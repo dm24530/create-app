@@ -1,13 +1,13 @@
 {
   "name": "create-desktop",
-  "version": "0.1.38",
+  "version": "0.1.39",
   "private": true,
   "description": "Create desktop application",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "check": "node --check electron-builder.unsigned-mac.js && node --check src/main.js && node --check src/preload.js && node --check src/update-service.js && node --check src/security.js && node --check src/save-directory.js && npm test",
+    "check": "node --check electron-builder.unsigned-mac.js && node --check src/main.js && node --check src/preload.js && node --check src/update-service.js && node --check src/video-fission-renderer.js && node --check src/voice-processor.js && node --check src/security.js && node --check src/save-directory.js && npm test",
     "dist:dir": "node ../scripts/stage-desktop-web.mjs && electron-builder --dir",
     "predist:win:x64": "node ../scripts/sync-version-from-web.mjs",
     "dist:win:x64": "node ../scripts/stage-desktop-web.mjs && electron-builder --win nsis --x64 --publish never --config.directories.output=release/win-x64",
@@ -38,6 +38,11 @@
     "appId": "com.create.desktop",
     "productName": "Create",
     "asar": true,
+    "asarUnpack": [
+      "node_modules/ffmpeg-static-electron-v5-*/**/*",
+      "node_modules/@ffmpeg-installer/**/*",
+      "node_modules/@ffprobe-installer/**/*"
+    ],
     "directories": {
       "output": "release"
     },
@@ -51,6 +56,9 @@
         ]
       },
       "assets/**/*",
+      "node_modules/ffmpeg-static-electron-v5-*/**/*",
+      "node_modules/@ffmpeg-installer/**/*",
+      "node_modules/@ffprobe-installer/**/*",
       "package.json",
       "!**/*.map",
       {
@@ -95,6 +103,16 @@
   },
   "author": "Create",
   "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@ffprobe-installer/ffprobe": "^2.1.2",
     "electron-updater": "^6.8.11"
+  },
+  "optionalDependencies": {
+    "ffmpeg-static-electron-v5-darwin-arm64": "5.2.5",
+    "ffmpeg-static-electron-v5-darwin-x64": "5.2.5",
+    "ffmpeg-static-electron-v5-linux-arm64": "5.2.5",
+    "ffmpeg-static-electron-v5-linux-x64": "5.2.5",
+    "ffmpeg-static-electron-v5-win32-arm64": "5.2.5",
+    "ffmpeg-static-electron-v5-win32-x64": "5.2.5"
   }
 }

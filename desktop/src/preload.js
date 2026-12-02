@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld("createDesktop", {
   deleteGeneratedFile: (payload) => ipcRenderer.invoke("desktop:delete-generated-file", payload),
   chooseSaveDirectory: (kind) => ipcRenderer.invoke("desktop:choose-save-directory", kind),
   openSaveFolder: (kind) => ipcRenderer.invoke("desktop:open-save-folder", kind),
+  renderVideoFission: (payload) => ipcRenderer.invoke("desktop:render-video-fission", payload),
+  processVoiceAudio: (payload) => ipcRenderer.invoke("desktop:process-voice-audio", payload),
   onOpenSaveSettings: (callback) => {
     if (typeof callback !== "function") return () => undefined;
     const listener = () => callback();

@@ -13,7 +13,7 @@ import { isCreateProductMode } from "@/lib/create-product";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { normalizeImageBackground, normalizeImageOutputFormat, supportsTransparentImageBackground } from "@/lib/image-output-format";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaRatioOptions, parsePixelSize } from "@/lib/media-size";
-import { encodeChannelModel, modelOptionName, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { encodeChannelModel, modelCapabilityOf, modelOptionName, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { autoSaveGeneratedFile, deleteGeneratedFile, generatedFileExtension, readGeneratedFileAsset, saveGeneratedFile } from "@/lib/desktop-save";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
@@ -21,8 +21,18 @@ import { requestEdit, requestGeneration, submitPersistentImageTask, waitForPersi
 import { deleteStoredImages, ensureImagePreview, getImageBlob, getImagePreviewRevision, prepareReferenceImagesForRequest, previewUrlFor, resolveImageUrl, setImageBlob, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { saveClientRequestTiming } from "@/services/client-request-timing";
 import { createUserWorkbenchLogStore } from "@/services/workbench-log-storage";
-import { buildImageLog as buildLog, pruneImageLogs, readImageLogs, resolveStoredLogImage, serializeImageLog as serializeLog } from "@/lib/workbench/image-log";
-import { configureCreateWorkspace, getManagedKeySelection, listCreateManagedKeys, managedKeySupportsImage, switchManagedKey, type CreateManagedKey } from "@/services/create-managed-channel";
+import { buildImageLog as buildLog, pruneImageLogs, readImageLogs, removeImagesFromLogs, resolveStoredLogImage, serializeImageLog as serializeLog } from "@/lib/workbench/image-log";
+import { matchingFailedTaskLogIds } from "@/lib/workbench-failed-task-deletion";
+import {
+    addImageDeletion,
+    addLogDeletions,
+    clearImageDeletionJournalEntries,
+    hasImageDeletionJournalEntries,
+    readImageDeletionJournal,
+    writeImageDeletionJournal,
+    type ImageDeletionJournal,
+} from "@/lib/workbench/image-deletion-journal";
+import { configureCreateWorkspace, getManagedKeySelection, listCreateManagedKeys, loadCreateModelCatalog, type CreateGroupModelCatalog, managedKeySupportsImage, switchManagedKey, type CreateManagedKey } from "@/services/create-managed-channel";
 import { WorkbenchModelSelect } from "@/components/workbench/model-select";
 import { useModelPlazaDetails } from "@/hooks/use-model-plaza-details";
 import { PanelResizeHandle, useStoredPanelWidth } from "@/components/workbench/panel-resize-handle";
@@ -74,6 +84,7 @@ export default function ImagePage() {
     const [references, setReferences] = useState<ReferenceImage[]>([]);
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
+    const [initialDeletionJournal] = useState(readImageDeletionJournal);
     const [activeGenerations, setActiveGenerations] = useState(0);
     const running = activeGenerations > 0;
     const [logsOpen, setLogsOpen] = useState(false);
@@ -95,26 +106,82 @@ export default function ImagePage() {
     const updateAgentTask = useWorkbenchAgentStore((state) => state.updateTask);
     const processedCommandRef = useRef(0);
     const agentTaskIdRef = useRef<string | undefined>(undefined);
+    const deletedImageIdsRef = useRef<Set<string>>(new Set(initialDeletionJournal.imageIds));
+    const deletedLogIdsRef = useRef<Set<string>>(new Set(initialDeletionJournal.logIds));
+    const logsRef = useRef<GenerationLog[]>([]);
+    const pendingLogMutationsRef = useRef<Set<Promise<unknown>>>(new Set());
+    const refreshLogsQueueRef = useRef<Promise<unknown>>(Promise.resolve());
     const imageKeysRequestRef = useRef<{ accessToken: string; promise: Promise<CreateManagedKey[]> } | null>(null);
+
+    const commitLogs = (nextLogs: GenerationLog[]) => {
+        logsRef.current = nextLogs;
+        setLogs(nextLogs);
+    };
+
+    const updateLogs = (update: (current: GenerationLog[]) => GenerationLog[]) => {
+        const nextLogs = update(logsRef.current);
+        logsRef.current = nextLogs;
+        setLogs(nextLogs);
+        return nextLogs;
+    };
+
+    const trackLogMutation = <T,>(promise: Promise<T>) => {
+        const tracked = promise.finally(() => {
+            pendingLogMutationsRef.current.delete(tracked);
+        });
+        pendingLogMutationsRef.current.add(tracked);
+        return tracked;
+    };
+
+    const persistDeletionJournal = (update: (journal: ImageDeletionJournal) => ImageDeletionJournal) => {
+        const written = writeImageDeletionJournal(update(readImageDeletionJournal()));
+        if (!written) {
+            message.warning("删除已生效，但无法写入恢复日志；请暂时不要关闭应用");
+        }
+        return written;
+    };
+
+    const flushDeletionJournal = async (journal: ImageDeletionJournal) => {
+        if (!hasImageDeletionJournalEntries(journal)) return true;
+        const originalTasks = journal.originals.flatMap((original) => {
+            const tasks: Promise<unknown>[] = [];
+            if (original.storageKey) tasks.push(deleteStoredImages([original.storageKey]));
+            if (original.localPath) tasks.push(deleteGeneratedFile("image", original.localPath));
+            return tasks;
+        });
+        const results = await Promise.allSettled(originalTasks);
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed?.status === "rejected") {
+            console.warn("Failed to finish image deletion cleanup", failed.reason);
+            message.warning("图片已从界面移除，但原图清理失败，将在下次打开时重试");
+            return false;
+        }
+        const remaining = clearImageDeletionJournalEntries(readImageDeletionJournal(), journal);
+        if (!writeImageDeletionJournal(remaining)) {
+            message.warning("删除已完成，但清理状态保存失败，将在下次打开时重试");
+            return false;
+        }
+        if (journal.logIds.length) cleanupAssets();
+        return true;
+    };
 
     const layoutStyle = {
         "--workbench-panel-width": `${workbenchPanelWidth}px`,
     } as CSSProperties;
 
-    const model = effectiveConfig.imageModel || effectiveConfig.model;
+    const model = effectiveConfig.imageModel;
     const selectedImageKey = imageKeys.find((item) => item.id === selectedImageKeyId) || null;
     const selectedImageChannel = selectedImageKey
         ? effectiveConfig.channels.find((channel) => channel.apiKey === selectedImageKey.key) || null
         : null;
     const imageChannels = selectedImageChannel ? [selectedImageChannel] : effectiveConfig.channels;
-    const hasImageModels = imageChannels.some((channel) => channel.models.some((item) => item.capability === "image"));
     const imageModelGroups = imageChannels
         .map((channel) => {
-            const models = channel.models.filter((item) => !hasImageModels || item.capability === "image").map((item) => ({ value: encodeChannelModel(channel.id, item.name), label: item.name }));
+            const models = channel.models.filter((item) => item.capability === "image").map((item) => ({ value: encodeChannelModel(channel.id, item.name), label: item.name }));
             return { id: channel.id, name: channel.name, models };
         })
         .filter((group) => group.models.length > 0);
-    if (!selectedImageChannel && model && !imageModelGroups.some((group) => group.models.some((item) => item.value === model))) {
+    if (!selectedImageChannel && model && modelCapabilityOf(effectiveConfig, model) === "image" && !imageModelGroups.some((group) => group.models.some((item) => item.value === model))) {
         imageModelGroups.push({ id: "current-model", name: "当前模型", models: [{ value: model, label: modelOptionName(model) }] });
     }
     const imageModelOptions = imageModelGroups.flatMap((group) => group.models.map((item) => item.value));
@@ -152,7 +219,17 @@ export default function ImagePage() {
             if (!request) {
                 request = (async () => {
                     await configureCreateWorkspace(session, {}, { force });
-                    return (await listCreateManagedKeys(session)).filter((item) => item.status === "active" && Boolean(item.key?.trim()) && managedKeySupportsImage(item.group));
+                    const [keys, catalog] = await Promise.all([
+                        listCreateManagedKeys(session),
+                        loadCreateModelCatalog(session).catch(() => ({} as CreateGroupModelCatalog)),
+                    ]);
+                    const hasCatalog = Object.keys(catalog).length > 0;
+                    return keys.filter((item) => {
+                        if (item.status !== "active" || !item.key?.trim()) return false;
+                        if (!hasCatalog) return managedKeySupportsImage(item.group);
+                        const groupId = String(Number(item.group?.id ?? item.group_id ?? 0));
+                        return (catalog[groupId]?.imageModels.length || 0) > 0;
+                    });
                 })();
                 imageKeysRequestRef.current = { accessToken, promise: request };
             }
@@ -205,7 +282,12 @@ export default function ImagePage() {
 
     useEffect(() => {
         void (async () => {
-            const pruned = await pruneImageLogs(logStore, ensureLogStoreMigrated);
+            let pruned = false;
+            try {
+                pruned = await pruneImageLogs(logStore, ensureLogStoreMigrated);
+            } catch (error) {
+                console.warn("Failed to prune image logs during startup", error);
+            }
             await refreshLogs();
             if (pruned) cleanupAssets();
         })();
@@ -404,7 +486,8 @@ export default function ImagePage() {
         try {
             const blob = await resolveGeneratedImageBlob(image);
             const mimeType = blob.type || image.mimeType || "image/png";
-            await saveGeneratedFile(blob, "image", mimeType, `image-${index + 1}.${generatedFileExtension("image", mimeType)}`);
+            const saved = await saveGeneratedFile(blob, "image", mimeType, `image-${index + 1}.${generatedFileExtension("image", mimeType)}`, { promptForSaveDialog: true });
+            if (saved.canceled) return;
             message.success(t("imageWorkbench.downloaded"));
         } catch (error) {
             console.error("Image download failed", error);
@@ -454,46 +537,48 @@ export default function ImagePage() {
     };
 
     const deleteSelectedLogs = () => {
-        void Promise.all(selectedLogIds.map((id) => logStore.removeItem(id))).then(async () => {
-            await refreshLogs();
-            cleanupAssets();
-        });
-        if (previewLog && selectedLogIds.includes(previewLog.id)) {
+        const ids = [...selectedLogIds];
+        if (!ids.length) {
+            setDeleteConfirmOpen(false);
+            return;
+        }
+        const idSet = new Set(ids);
+        ids.forEach((id) => deletedLogIdsRef.current.add(id));
+        persistDeletionJournal((journal) => addLogDeletions(journal, ids));
+        updateLogs((value) => value.filter((log) => !idSet.has(log.id)));
+        if (previewLog && idSet.has(previewLog.id)) {
             setPreviewLog(null);
             setResults([]);
         }
         setSelectedLogIds([]);
         setDeleteConfirmOpen(false);
+        message.success("历史记录已删除");
+        void refreshLogs();
     };
 
-    const confirmDeleteResult = async () => {
+    const confirmDeleteResult = () => {
         const target = deleteResultTarget;
         const image = target?.image;
         if (!target || !image) return;
+
+        const deleteOriginal = deleteOriginalToo;
+        deletedImageIdsRef.current.add(image.id);
+        persistDeletionJournal((journal) => addImageDeletion(
+            journal,
+            image.id,
+            deleteOriginal ? { storageKey: image.storageKey, localPath: image.localPath } : undefined,
+        ));
+        const nextLogs = updateLogs((value) => removeImagesFromLogs(value, deletedImageIdsRef.current));
+
         setResults((value) => value.filter((item) => item.id !== target.id && item.image?.id !== image.id));
-        for (const log of logs) {
-            if (!log.images.some((item) => item.id === image.id)) continue;
-            const images = log.images.filter((item) => item.id !== image.id);
-            if (images.length) {
-                await logStore.setItem(log.id, serializeLog({
-                    ...log,
-                    images,
-                    successCount: images.length,
-                    imageCount: images.length,
-                    status: "success",
-                }));
-            } else {
-                await logStore.removeItem(log.id);
-            }
-        }
-        await refreshLogs();
-        if (deleteOriginalToo) {
-            if (image.storageKey) await deleteStoredImages([image.storageKey]).catch((error) => console.warn("Failed to delete stored image", error));
-            if (image.localPath) await deleteGeneratedFile("image", image.localPath).catch((error) => console.warn("Failed to delete local image file", error));
-        }
+        setPreviewLog((current) => {
+            if (!current?.images.some((item) => item.id === image.id)) return current;
+            return nextLogs.find((log) => log.id === current.id) || null;
+        });
         setDeleteResultTarget(null);
         setDeleteOriginalToo(false);
         message.success("生成结果已删除");
+        void refreshLogs();
     };
 
     const deleteFailedResult = (result: GenerationResult) => {
@@ -504,18 +589,19 @@ export default function ImagePage() {
             okText: t("common.delete"),
             okButtonProps: { danger: true },
             cancelText: t("common.cancel"),
-            onOk: async () => {
-                const logIds = new Set([result.id, result.logId].filter((id): id is string => Boolean(id)));
-                const matchingLogs = logs.filter((log) => logIds.has(log.id) || (
-                    log.status === "failed" &&
-                    log.prompt === result.prompt &&
-                    (log.error || "") === (result.error || "")
-                ));
-                await Promise.all(matchingLogs.map((log) => logStore.removeItem(log.id)));
+            onOk: () => {
+                const exactLogId = result.logId?.trim() || result.id.trim();
+                const matchingLogIds = matchingFailedTaskLogIds(logsRef.current, result);
+                const matchingLogIdSet = new Set(matchingLogIds);
+                const journalLogIds = exactLogId ? [exactLogId, ...matchingLogIds] : matchingLogIds;
+                journalLogIds.forEach((id) => deletedLogIdsRef.current.add(id));
+                persistDeletionJournal((journal) => addLogDeletions(journal, journalLogIds));
+                updateLogs((value) => value.filter((log) => !matchingLogIdSet.has(log.id)));
                 setResults((value) => value.filter((item) => item.id !== result.id));
                 setFailedDetail((current) => current?.id === result.id ? null : current);
-                await refreshLogs();
+                setPreviewLog((current) => current && matchingLogIdSet.has(current.id) ? null : current);
                 message.success("失败任务已删除");
+                void refreshLogs();
             },
         });
     };
@@ -534,14 +620,70 @@ export default function ImagePage() {
     const saveLog = (log: GenerationLog) => {
         const userId = Number(useUserStore.getState().user?.id);
         const ownedLog = userId > 0 ? { ...log, userId } : log;
-        void logStore.setItem(ownedLog.id, serializeLog(ownedLog)).then(async () => {
+        if (deletedLogIdsRef.current.has(ownedLog.id)) {
+            void trackLogMutation(logStore.removeItem(ownedLog.id)).catch((error) => console.warn("Failed to remove deleted image log", error));
+            return;
+        }
+        const visibleLog = removeImagesFromLogs([ownedLog], deletedImageIdsRef.current)[0];
+        if (!visibleLog) {
+            void trackLogMutation(logStore.removeItem(ownedLog.id)).catch((error) => console.warn("Failed to remove image log after image deletion", error));
+            return;
+        }
+        void trackLogMutation(logStore.setItem(visibleLog.id, serializeLog(visibleLog))).then(async () => {
             const pruned = await pruneImageLogs(logStore, ensureLogStoreMigrated);
             await refreshLogs();
             if (pruned) cleanupAssets();
-        });
+        }).catch((error) => console.warn("Failed to persist image log", error));
     };
 
-    const refreshLogs = async () => setLogs(await readImageLogs(logStore, ensureLogStoreMigrated));
+    const refreshLogsInternal = async () => {
+        await Promise.allSettled([...pendingLogMutationsRef.current]);
+        const journal = readImageDeletionJournal();
+        journal.imageIds.forEach((id) => deletedImageIdsRef.current.add(id));
+        journal.logIds.forEach((id) => deletedLogIdsRef.current.add(id));
+
+        let storedLogs: GenerationLog[];
+        try {
+            storedLogs = await readImageLogs(logStore, ensureLogStoreMigrated, { throwOnError: true });
+        } catch (error) {
+            console.warn("Failed to read image logs", error);
+            message.warning("暂时无法读取图片历史记录，本次不会清理未完成的删除任务");
+            return logsRef.current;
+        }
+
+        const visibleLogs = removeImagesFromLogs(
+            storedLogs.filter((log) => !deletedLogIdsRef.current.has(log.id)),
+            deletedImageIdsRef.current,
+        );
+        commitLogs(visibleLogs);
+
+        const visibleById = new Map(visibleLogs.map((log) => [log.id, log]));
+        const cleanupTasks: Promise<unknown>[] = [];
+        for (const stored of storedLogs) {
+            const visible = visibleById.get(stored.id);
+            if (!visible) {
+                cleanupTasks.push(logStore.removeItem(stored.id));
+            } else if (visible !== stored) {
+                cleanupTasks.push(logStore.setItem(stored.id, serializeLog(visible)));
+            }
+        }
+        const cleanupResults = await Promise.allSettled(cleanupTasks);
+        const cleanupFailure = cleanupResults.find((result) => result.status === "rejected");
+        if (cleanupFailure?.status === "rejected") {
+            console.warn("Failed to reconcile deleted image logs", cleanupFailure.reason);
+            message.warning("图片日志已从界面移除，但部分持久化记录清理失败，将在下次打开时重试");
+            return visibleLogs;
+        }
+
+        await flushDeletionJournal(journal);
+        return visibleLogs;
+    };
+
+    const refreshLogs = () => {
+        const run = refreshLogsQueueRef.current.catch(() => undefined).then(refreshLogsInternal);
+        refreshLogsQueueRef.current = run.then(() => undefined, () => undefined);
+        return run;
+    };
 
     const previewGenerationLog = async (log: GenerationLog) => {
         setPreviewLog(log);

@@ -12,6 +12,10 @@ const session: CreateSession = {
     user: { id: 1, username: "u", email: "u@example.com", role: "user" },
 };
 
+const restrictedSession: CreateSession = {
+    ...session,
+    user: { ...session.user, allowed_groups: [10] },
+};
 const imageGroup: CreateManagedGroup = { id: 10, name: "image", platform: "openai", allow_image_generation: true };
 const videoGroup: CreateManagedGroup = { id: 11, name: "video", platform: "grok", video_capable: true };
 const textGroup: CreateManagedGroup = { id: 13, name: "deepseek text", platform: "deepseek" };
@@ -84,6 +88,39 @@ describe("managed Create credentials", () => {
         expect(result.videoKey?.id).toBe(2);
     });
 
+    it("keeps every active backend key available for switching", async () => {
+        const result = await resolveManagedCredentials(restrictedSession, {
+            listKeys: vi.fn().mockResolvedValue([key(1, compositeGroup), key(2, imageGroup)]),
+            listGroups: vi.fn().mockResolvedValue([imageGroup, videoGroup, compositeGroup]),
+            createKey: vi.fn(),
+            loadModels: vi.fn(),
+        });
+
+        expect(result.activeKeys.map((item) => item.id)).toEqual([1, 2]);
+        expect(result.groups.map((item) => item.id)).toEqual([10, 11, 12]);
+        expect(result.imageKey.id).toBe(1);
+    });
+
+    it("does not borrow text models from another active key", async () => {
+        localStorage.setItem("create-canvas:selected-image-key-id", "1");
+        const deps = {
+            listKeys: vi.fn().mockResolvedValue([key(1, imageGroup), key(2, compositeGroup)]),
+            listGroups: vi.fn().mockResolvedValue([imageGroup, compositeGroup]),
+            createKey: vi.fn(),
+            loadModels: vi.fn().mockImplementation(async (apiKey: string) => {
+                if (apiKey === "sk-1") return ["gpt-image-2"];
+                if (apiKey === "sk-2") return ["gpt-5.5", "minimax-m2.5", "grok-imagine-video"];
+                return [];
+            }),
+        };
+
+        await configureCreateWorkspace(restrictedSession, deps, { force: true });
+        const config = useConfigStore.getState().config;
+
+        expect(config.channels.find((channel) => channel.id === "create-managed-text")).toBeUndefined();
+        expect(config.textModel).toBe("");
+        expect(config.channels.find((channel) => channel.id === "create-managed-image")?.apiKey).toBe("sk-1");
+    });
     it("creates the missing capable key", async () => {
         const createKey = vi.fn().mockImplementation(async (_session, name, groupId) => key(3, groupId === 10 ? imageGroup : videoGroup));
         const result = await resolveManagedCredentials(session, {
@@ -140,7 +177,7 @@ describe("managed Create credentials", () => {
         ])
     })
 
-    it("loads text models from a separate active text key", async () => {
+    it("keeps a separate text key switchable but does not use it implicitly", async () => {
         const deps = {
             listKeys: vi.fn().mockResolvedValue([key(1, imageGroup), key(2, videoGroup), key(3, textGroup)]),
             listGroups: vi.fn().mockResolvedValue([imageGroup, videoGroup, textGroup]),
@@ -154,15 +191,61 @@ describe("managed Create credentials", () => {
         };
         await configureCreateWorkspace(session, deps, { force: true });
         const config = useConfigStore.getState().config;
-        const textChannel = config.channels.find((channel) => channel.id === "create-managed-text");
 
-        expect(textChannel?.apiKey).toBe("sk-3");
-        expect(textChannel?.models.map((model) => `${model.name}:${model.capability}`)).toEqual([
-            "deepseek-v4.1-flash-1017:text",
-        ]);
-        expect(config.textModel).toBe("create-managed-text::deepseek-v4.1-flash-1017");
+        expect(config.channels.find((channel) => channel.id === "create-managed-text")).toBeUndefined();
+        expect(config.textModel).toBe("");
     });
 
+    it("uses the structured group catalog when /v1/models contains only image models", async () => {
+        const deps = {
+            listKeys: vi.fn().mockResolvedValue([key(1, imageGroup), key(2, videoGroup)]),
+            listGroups: vi.fn().mockResolvedValue([imageGroup, videoGroup]),
+            createKey: vi.fn(),
+            loadModels: vi.fn().mockImplementation(async (apiKey: string) => apiKey === "sk-2" ? ["gpt-image-1", "gpt-image-2"] : ["gpt-image-2"]),
+            loadVideoCatalog: vi.fn().mockResolvedValue({
+                models: ["muse-video", "seedance-2.5", "wan3.0-video"],
+                capabilities: {
+                    "muse-video": { protocol: "muse_video", min_duration: 1, max_duration: 30, default_duration: 5 },
+                    "seedance-2.5": { protocol: "seedance_video", min_duration: 4, max_duration: 15, default_duration: 5 },
+                    "wan3.0-video": { protocol: "seedance_video", min_duration: 2, max_duration: 30, default_duration: 5 },
+                },
+            }),
+        };
+
+        await configureCreateWorkspace(session, deps, { force: true });
+        const config = useConfigStore.getState().config;
+        const videoChannel = config.channels.find((channel) => channel.id === "create-managed-video");
+
+        expect(videoChannel?.models.map((model) => `${model.name}:${model.capability}`)).toEqual([
+            "muse-video:video",
+            "seedance-2.5:video",
+            "wan3.0-video:video",
+        ]);
+        expect(videoChannel?.models.some((model) => model.name.startsWith("gpt-image"))).toBe(false);
+        expect(config.videoModel).toContain("video");
+    });
+    it("separates image-only and video-only groups using catalog capabilities", async () => {
+        const deps = {
+            listKeys: vi.fn().mockResolvedValue([key(1, compositeGroup), key(2, videoGroup)]),
+            listGroups: vi.fn().mockResolvedValue([compositeGroup, videoGroup]),
+            createKey: vi.fn(),
+            loadModelCatalog: vi.fn().mockResolvedValue({
+                "12": { imageModels: ["gpt-image-2"], videoModels: [], videoCapabilities: {} },
+                "11": { imageModels: [], videoModels: ["muse-video"], videoCapabilities: { "muse-video": { protocol: "muse_video", min_duration: 1, max_duration: 30, default_duration: 5 } } },
+            }),
+            loadModels: vi.fn().mockImplementation(async (apiKey: string) => apiKey === "sk-1" ? ["gpt-image-2"] : ["gpt-image-1"]),
+            loadVideoCatalog: vi.fn().mockResolvedValue({ models: ["muse-video"], capabilities: { "muse-video": { protocol: "muse_video", min_duration: 1, max_duration: 30, default_duration: 5 } } }),
+        };
+
+        await configureCreateWorkspace(session, deps, { force: true });
+        const config = useConfigStore.getState().config;
+        const imageChannel = config.channels.find((channel) => channel.id === "create-managed-image");
+        const videoChannel = config.channels.find((channel) => channel.id === "create-managed-video");
+
+        expect(imageChannel?.models.map((model) => model.name)).toEqual(["gpt-image-2"]);
+        expect(videoChannel?.models.map((model) => model.name)).toEqual(["muse-video"]);
+        expect(videoChannel?.models.some((model) => model.name.startsWith("gpt-image"))).toBe(false);
+    });
     it("classifies new video models from server capability metadata instead of their names", async () => {
         const deps = {
             listKeys: vi.fn().mockResolvedValue([key(1, imageGroup), key(2, videoGroup)]),

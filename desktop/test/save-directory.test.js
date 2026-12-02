@@ -3,6 +3,8 @@ const path = require("node:path");
 const test = require("node:test");
 
 const {
+  ensureDirectory,
+  rememberedSaveDirectory,
   rootDirectoryForKind,
   saveDirectoryForKind,
 } = require("../src/save-directory");
@@ -31,5 +33,20 @@ test("canvas file saves still require a valid child canvas folder", () => {
   assert.throws(
     () => saveDirectoryForKind(settings, "canvas", path.join("..", "outside")),
     /Canvas folder name is invalid/,
+  );
+});
+test("ensureDirectory accepts an existing filesystem root", () => {
+  assert.doesNotThrow(() => ensureDirectory(path.parse(root).root));
+});
+
+test("manual save defaults to the remembered directory", () => {
+  const remembered = path.join(root, "Remembered");
+  assert.equal(
+    rememberedSaveDirectory({ ...settings, lastSaveDirs: { image: remembered } }, "image"),
+    remembered,
+  );
+  assert.equal(
+    rememberedSaveDirectory({ ...settings, lastSaveDirs: { image: "" } }, "image"),
+    settings.imageDir,
   );
 });

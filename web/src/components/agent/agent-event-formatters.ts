@@ -1,4 +1,5 @@
 import { isSiteTool, SITE_TOOL_LABELS } from "@/lib/agent/agent-site-tools";
+import { PRODUCT_DETAIL_WRITE_TOOLS } from "@/lib/agent/agent-product-detail-tools";
 import i18n from "@/i18n";
 import { summarizeCanvasAgentOps, type CanvasAgentOp } from "@/lib/canvas/canvas-agent-ops";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -502,6 +503,15 @@ export function attachmentPayloadBytes(attachments: AgentAttachment[]) {
 
 export function formatBytes(bytes: number) {
     return bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : `${Math.ceil(bytes / 1024)}KB`;
+}
+
+export function isAgentWriteTool(name: string) {
+    return isCanvasWriteTool(name)
+        || PRODUCT_DETAIL_WRITE_TOOLS.has(name as Parameters<typeof PRODUCT_DETAIL_WRITE_TOOLS.has>[0])
+        || name === "workbench_image_generate"
+        || name === "workbench_video_generate"
+        || name === "assets_add"
+        || name === "site_navigate";
 }
 
 export function isCanvasWriteTool(name: string) {

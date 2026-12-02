@@ -93,7 +93,8 @@ export function RenderPreview({ project, platform, skill, onGenerateImage }: { p
             }
             const longCanvas = stitchLongImage(canvases);
             const blob = await encodeCanvasForPlatform(longCanvas, profile);
-            await saveGeneratedFile(blob, "other", profileMimeType(profile), `${safeName(project.name)}-detail-page-long.${profileFileExtension(profile)}`);
+            const saved = await saveGeneratedFile(blob, "other", profileMimeType(profile), `${safeName(project.name)}-detail-page-long.${profileFileExtension(profile)}`, { promptForSaveDialog: true });
+            if (saved.canceled) return;
             setLongPreview({ url: longCanvas.toDataURL("image/jpeg", 0.92), width: longCanvas.width, height: longCanvas.height });
             setViewMode("long"); setProgress(100);
             message.success(`完整长图已导出：${longCanvas.width}×${longCanvas.height}`);
@@ -138,7 +139,8 @@ export function RenderPreview({ project, platform, skill, onGenerateImage }: { p
             const zipBlob = createZipBlob(files);
             const verification = await verifyExportedZip(zipBlob, expectedFiles);
             setProgress(100);
-            await saveGeneratedFile(zipBlob, "other", "application/zip", `${safeName(project.name)}-detail-page.zip`);
+            const saved = await saveGeneratedFile(zipBlob, "other", "application/zip", `${safeName(project.name)}-detail-page.zip`, { promptForSaveDialog: true });
+            if (saved.canceled) return;
             message.success(`详情页已导出并校验通过：${verification.entryCount} 个文件`);
         } catch (error) { message.error(error instanceof Error ? error.message : String(error)); }
         finally { setExporting(false); }

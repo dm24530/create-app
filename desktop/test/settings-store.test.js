@@ -39,6 +39,16 @@ test("merges persisted values over defaults", () => {
   assert.equal(settings.openFolderAfterSave, true);
 });
 
+test("persists remembered manual save directories", () => {
+  const defaults = createDefaultSettings({ picturesPath, downloadsPath, env: {} });
+  const savedDir = path.resolve("create-desktop-test-root", "Remembered");
+  const settings = mergeSettings(defaults, {
+    lastSaveDirs: { image: savedDir },
+  });
+
+  assert.equal(settings.lastSaveDirs.image, savedDir);
+  assert.equal(settings.lastSaveDirs.video, "");
+});
 test("drops a previously persisted configurable web URL", () => {
   const defaults = createDefaultSettings({ picturesPath, downloadsPath, env: {} });
   const settings = mergeSettings(defaults, {

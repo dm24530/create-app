@@ -3,7 +3,6 @@ import { type CSSProperties, type ClipboardEvent as ReactClipboardEvent, useCall
 import { App, Button, Checkbox, Drawer, Empty, Modal, Tag, Tooltip, Typography } from "antd";
 import localforage from "localforage";
 import { nanoid } from "nanoid";
-import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
@@ -14,7 +13,7 @@ import { isCreateProductMode } from "@/lib/create-product";
 import { normalizeVideoResolutionValue, VideoParameterFields } from "@/components/video-settings-panel";
 import { computeVideoSize, inferVideoRatio, normalizeVideoResolutionToken, parsePixelSize, parseVideoResolution, readVideoDimensions, videoRatioOptions, videoResolutionDisplayLabel } from "@/lib/media-size";
 import { clampVideoSecondsForProfile, getVideoModelProfile, isVideoDurationOptionAllowed, isVideoRatioSupported, isVideoResolutionSupported, resolveVideoModeForReferencePlan, resolveVideoModeMediaPolicy, resolveVideoModeProfile, resolveVideoResolutionForProfile, supportsVideoGenerateAudioToggle, videoResolutionChoices } from "@/lib/video-model-profile";
-import { autoSaveGeneratedFile, deleteGeneratedFile, readGeneratedFileAsset } from "@/lib/desktop-save";
+import { autoSaveGeneratedFile, deleteGeneratedFile, generatedFileExtension, readGeneratedFileAsset, saveGeneratedFile } from "@/lib/desktop-save";
 import { captureVideoAssetCover } from "@/lib/video-asset-cover";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { deleteStoredMedia, getMediaBlob, resolveMediaUrl, setMediaBlob, uploadMediaFile } from "@/services/file-storage";
@@ -22,14 +21,14 @@ import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUr
 import { createVideoGenerationTask, isRetryableVideoPollingError, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask, type VideoGenerationTaskState } from "@/services/api/video";
 import { createUserWorkbenchLogStore } from "@/services/workbench-log-storage";
 import { buildVideoConfig, buildVideoLog as buildLog, normalizeVideoResolution as normalizeResolution, readVideoLogs, recoverVideoFromLocalFile, serializeVideoLog as serializeLog } from "@/lib/workbench/video-log";
-import { configureCreateWorkspace, getManagedKeySelection, listCreateManagedKeys, managedKeySupportsVideo, switchManagedKey, type CreateManagedKey } from "@/services/create-managed-channel";
+import { configureCreateWorkspace, getManagedKeySelection, listCreateManagedKeys, loadCreateModelCatalog, type CreateGroupModelCatalog, managedKeySupportsVideo, switchManagedKey, type CreateManagedKey } from "@/services/create-managed-channel";
 import { WorkbenchModelSelect } from "@/components/workbench/model-select";
 import { useModelPlazaDetails } from "@/hooks/use-model-plaza-details";
 import { PanelResizeHandle, useStoredPanelWidth } from "@/components/workbench/panel-resize-handle";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
-import { boolConfig, encodeChannelModel, modelOptionName, useConfigStore, useEffectiveConfig, videoCapabilityOf, type AiConfig } from "@/stores/use-config-store";
+import { boolConfig, encodeChannelModel, modelCapabilityOf, modelOptionName, useConfigStore, useEffectiveConfig, videoCapabilityOf, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedVideo, VideoGenerationLog as GenerationLog, VideoGenerationLogConfig as GenerationLogConfig, VideoGenerationResult as GenerationResult, VideoRequestSnapshot } from "@/types/workbench";
@@ -109,7 +108,7 @@ export default function VideoPage() {
         "--workbench-panel-width": `${workbenchPanelWidth}px`,
     } as CSSProperties;
 
-    const model = effectiveConfig.videoModel || effectiveConfig.model;
+    const model = effectiveConfig.videoModel;
     const videoModelName = modelOptionName(model);
     const videoCapability = videoCapabilityOf(effectiveConfig, model);
     const videoProfile = useMemo(() => getVideoModelProfile(videoModelName, videoCapability), [videoCapability, videoModelName]);
@@ -186,14 +185,13 @@ export default function VideoPage() {
         ? effectiveConfig.channels.find((channel) => channel.apiKey === selectedVideoKey.key) || null
         : null;
     const videoChannels = selectedVideoChannel ? [selectedVideoChannel] : effectiveConfig.channels;
-    const hasVideoModels = videoChannels.some((channel) => channel.models.some((item) => item.capability === "video"));
     const videoModelGroups = videoChannels
         .map((channel) => {
-            const models = channel.models.filter((item) => !hasVideoModels || item.capability === "video").map((item) => ({ value: encodeChannelModel(channel.id, item.name), label: item.name }));
+            const models = channel.models.filter((item) => item.capability === "video").map((item) => ({ value: encodeChannelModel(channel.id, item.name), label: item.name }));
             return { id: channel.id, name: channel.name, models };
         })
         .filter((group) => group.models.length > 0);
-    if (!selectedVideoChannel && model && !videoModelGroups.some((group) => group.models.some((item) => item.value === model))) {
+    if (!selectedVideoChannel && model && modelCapabilityOf(effectiveConfig, model) === "video" && !videoModelGroups.some((group) => group.models.some((item) => item.value === model))) {
         videoModelGroups.push({ id: "current-model", name: "当前模型", models: [{ value: model, label: modelOptionName(model) }] });
     }
     const videoModelOptions = videoModelGroups.flatMap((group) => group.models.map((item) => item.value));
@@ -232,7 +230,17 @@ export default function VideoPage() {
             if (!request) {
                 request = (async () => {
                     await configureCreateWorkspace(session, {}, { force });
-                    return (await listCreateManagedKeys(session)).filter((item) => item.status === "active" && Boolean(item.key?.trim()) && managedKeySupportsVideo(item.group));
+                    const [keys, catalog] = await Promise.all([
+                        listCreateManagedKeys(session),
+                        loadCreateModelCatalog(session).catch(() => ({} as CreateGroupModelCatalog)),
+                    ]);
+                    const hasCatalog = Object.keys(catalog).length > 0;
+                    return keys.filter((item) => {
+                        if (item.status !== "active" || !item.key?.trim()) return false;
+                        if (!hasCatalog) return managedKeySupportsVideo(item.group);
+                        const groupId = String(Number(item.group?.id ?? item.group_id ?? 0));
+                        return (catalog[groupId]?.videoModels.length || 0) > 0;
+                    });
                 })();
                 videoKeysRequestRef.current = { accessToken, promise: request };
             }
@@ -652,8 +660,20 @@ export default function VideoPage() {
         void generate();
     };
 
-    const downloadVideo = (video: GeneratedVideo) => {
-        saveAs(video.url, "video.mp4");
+    const downloadVideo = async (video: GeneratedVideo) => {
+        try {
+            const source = video.storageKey ? await resolveMediaUrl(video.storageKey, video.url) : video.url;
+            const response = await fetch(source);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const blob = await response.blob();
+            const mimeType = blob.type || video.mimeType || "video/mp4";
+            const saved = await saveGeneratedFile(blob, "video", mimeType, `video.${generatedFileExtension("video", mimeType)}`, { promptForSaveDialog: true });
+            if (saved.canceled) return;
+            message.success("视频已下载");
+        } catch (error) {
+            console.error("Video download failed", error);
+            message.error("视频下载失败");
+        }
     };
 
     const saveResultToAssets = async (video: GeneratedVideo) => {

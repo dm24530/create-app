@@ -14,7 +14,7 @@ type MobileNavDrawerProps = {
 
 export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDrawerProps) {
     const { t } = useTranslation();
-    const visibleNavigationTools = navigationTools.filter((tool) => !isManagedMode() || tool.slug !== "config");
+    const visibleNavigationTools = navigationTools.filter((tool) => !("hidden" in tool && tool.hidden) && (!isManagedMode() || tool.slug !== "config"));
 
     return (
         <Drawer title={t("topNav.navigation")} placement="left" size={280} open={open} onClose={onClose} className="md:hidden">
@@ -33,7 +33,7 @@ export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDraw
                             )}
                         >
                             <Icon className="size-5" />
-                            <span>{t(`navigation.${tool.slug}`)}</span>
+                            <span>{"label" in tool ? tool.label : t(`navigation.${tool.slug}`)}</span>
                         </Link>
                     );
                 })}

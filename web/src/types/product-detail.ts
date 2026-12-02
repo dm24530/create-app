@@ -187,6 +187,8 @@ export type ProductDetailProject = {
     brief: ProductBrief;
     skillIds: string[];
     selectedTemplateId?: string;
+    canvasProjectId?: string;
+    canvasGroupId?: string;
     conversationId: string;
     textModel?: string;
     imageModel?: string;

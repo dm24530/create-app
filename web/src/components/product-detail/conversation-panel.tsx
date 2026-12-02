@@ -52,6 +52,10 @@ export function ConversationPanel({
     onOpenStoryboard,
     onQuickReply,
     onAction,
+    onGenerateFromImages,
+    onGenerateAllImages,
+    onOpenResults,
+    generatingAll,
 }: {
     messages: ProductDetailConversationMessage[];
     value: string;
@@ -88,6 +92,10 @@ export function ConversationPanel({
     onOpenStoryboard: () => void;
     onQuickReply: (text: string) => void;
     onAction: (action: ProductDetailAgentAction, message: ProductDetailConversationMessage) => void;
+    onGenerateFromImages: () => void;
+    onGenerateAllImages: () => void;
+    onOpenResults: () => void;
+    generatingAll: boolean;
 }) {
     const { t } = useTranslation();
     const productInputRef = useRef<HTMLInputElement>(null);
@@ -97,8 +105,11 @@ export function ConversationPanel({
     const scrollRef = useRef<HTMLDivElement>(null);
     const stickToBottomRef = useRef(true);
     const [confirmationModalOpen, setConfirmationModalOpen] = useState(false);
+    const [modelsOpen, setModelsOpen] = useState(false);
     const hasTextModel = models.length > 0 && Boolean(modelValue);
     const hasImageModel = imageModels.length > 0 && Boolean(imageModelValue);
+    const pageCount = storyboard?.pages.length || 0;
+    const generatedPageCount = storyboard?.pages.filter((page) => Boolean(page.generatedAssetId)).length || 0;
     const hasUserMessage = messages.some((message) => message.role === "user");
     const latestAssistantId = [...messages].reverse().find((message) => message.role === "assistant")?.id;
     const visibleMessages = useMemo(
@@ -228,6 +239,21 @@ export function ConversationPanel({
                 </div>
             </div>            <div className="shrink-0 border-t border-black/[0.05] bg-[#f7f6f2]/94 px-4 pb-4 pt-3 backdrop-blur-xl dark:border-white/[0.07] dark:bg-[#151412]/94 sm:px-6 sm:pb-5">
                 <div className="relative mx-auto w-full max-w-[900px]">
+                    <ChatNextAction
+                        attachmentsCount={attachments.length}
+                        canPlan={canPlan}
+                        storyboard={storyboard}
+                        storyboardStale={storyboardStale}
+                        pageCount={pageCount}
+                        generatedPageCount={generatedPageCount}
+                        busy={busy || storyboardBusy}
+                        generatingAll={generatingAll}
+                        onGenerateFromImages={onGenerateFromImages}
+                        onGenerateStoryboard={onGenerateStoryboard}
+                        onOpenStoryboard={onOpenStoryboard}
+                        onGenerateAllImages={onGenerateAllImages}
+                        onOpenResults={onOpenResults}
+                    />
                     {!hasTextModel ? (
                         <div className="mb-2.5 flex items-start gap-2 rounded-2xl border border-amber-200/80 bg-amber-50/80 px-3.5 py-2.5 text-xs leading-5 text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-200">
                             <AlertTriangle className="mt-0.5 size-4 shrink-0" />
@@ -302,40 +328,47 @@ export function ConversationPanel({
                                 />
                             </Dropdown>
 
-                            <div className="flex min-w-0 items-center gap-1 rounded-full border border-black/[0.06] bg-stone-50 px-1 dark:border-white/[0.08] dark:bg-white/[0.04]">
-                                <Select
-                                    size="small"
-                                    variant="borderless"
-                                    value={modelValue || undefined}
-                                    options={models}
-                                    placeholder={models.length ? "策划模型" : "等待文本模型"}
-                                    showSearch
-                                    optionFilterProp="label"
-                                    popupMatchSelectWidth={false}
-                                    suffixIcon={<ChevronDown className="size-3.5" />}
-                                    className="max-w-[178px] text-xs"
-                                    disabled={!models.length}
-                                    onChange={onModelChange}
-                                />
-                                <span className="size-1 rounded-full bg-stone-300 dark:bg-stone-600" />
-                                <Select
-                                    size="small"
-                                    variant="borderless"
-                                    value={imageModelValue || undefined}
-                                    options={imageModels}
-                                    placeholder={imageModels.length ? "生图模型" : "等待生图模型"}
-                                    showSearch
-                                    optionFilterProp="label"
-                                    popupMatchSelectWidth={false}
-                                    suffixIcon={<ChevronDown className="size-3.5" />}
-                                    className="max-w-[178px] text-xs"
-                                    disabled={!imageModels.length}
-                                    onChange={onImageModelChange}
-                                />
-                            </div>
+                            {modelsOpen ? (
+                                <div className="flex min-w-0 items-center gap-1 rounded-full border border-black/[0.06] bg-stone-50 px-2 dark:border-white/[0.08] dark:bg-white/[0.04]">
+                                    <span className="text-[10px] text-stone-400">文本</span>
+                                    <Select
+                                        size="small"
+                                        variant="borderless"
+                                        value={modelValue || undefined}
+                                        options={models}
+                                        placeholder={models.length ? "策划模型" : "等待文本模型"}
+                                        showSearch
+                                        optionFilterProp="label"
+                                        popupMatchSelectWidth={false}
+                                        suffixIcon={<ChevronDown className="size-3.5" />}
+                                        className="max-w-[150px] text-xs"
+                                        disabled={!models.length}
+                                        onChange={onModelChange}
+                                    />
+                                    <span className="size-1 rounded-full bg-stone-300 dark:bg-stone-600" />
+                                    <span className="text-[10px] text-stone-400">图片</span>
+                                    <Select
+                                        size="small"
+                                        variant="borderless"
+                                        value={imageModelValue || undefined}
+                                        options={imageModels}
+                                        placeholder={imageModels.length ? "生图模型" : "等待生图模型"}
+                                        showSearch
+                                        optionFilterProp="label"
+                                        popupMatchSelectWidth={false}
+                                        suffixIcon={<ChevronDown className="size-3.5" />}
+                                        className="max-w-[150px] text-xs"
+                                        disabled={!imageModels.length}
+                                        onChange={onImageModelChange}
+                                    />
+                                    <button type="button" onClick={() => setModelsOpen(false)} className="px-1 text-[10px] text-stone-400 hover:text-stone-700 dark:hover:text-stone-200">收起</button>
+                                </div>
+                            ) : (
+                                <Button size="small" type="text" onClick={() => setModelsOpen(true)} className="h-8 rounded-full px-2.5 text-[10px] text-stone-500 hover:!bg-stone-100 dark:text-stone-400 dark:hover:!bg-white/[0.06]">模型设置</Button>
+                            )}
 
                             {!hasImageModel ? <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-medium text-amber-700 dark:bg-amber-950/25 dark:text-amber-300">生图模型待配置</span> : null}
-                            <span className="hidden text-[10px] text-stone-400 sm:inline">模型由后台创作分组提供</span>
+                            {modelsOpen ? <span className="hidden text-[10px] text-stone-400 sm:inline">模型由后台创作分组提供</span> : null}
 
                             <div className="ml-auto flex items-center gap-2">
                                 <span className="hidden text-[10px] text-stone-400 sm:inline">{uploading ? "正在处理图片…" : "Enter 发送 · Shift + Enter 换行"}</span>
@@ -371,6 +404,60 @@ export function ConversationPanel({
                 onOpenDetails={onToggleDetails}
             />
         </section>
+    );
+}
+
+function ChatNextAction({
+    attachmentsCount,
+    canPlan,
+    storyboard,
+    storyboardStale,
+    pageCount,
+    generatedPageCount,
+    busy,
+    generatingAll,
+    onGenerateFromImages,
+    onGenerateStoryboard,
+    onOpenStoryboard,
+    onGenerateAllImages,
+    onOpenResults,
+}: {
+    attachmentsCount: number;
+    canPlan: boolean;
+    storyboard?: Storyboard;
+    storyboardStale: boolean;
+    pageCount: number;
+    generatedPageCount: number;
+    busy: boolean;
+    generatingAll: boolean;
+    onGenerateFromImages: () => void;
+    onGenerateStoryboard: () => void;
+    onOpenStoryboard: () => void;
+    onGenerateAllImages: () => void;
+    onOpenResults: () => void;
+}) {
+    let action: { title: string; description: string; label: string; onClick: () => void; loading?: boolean } | null = null;
+    if (storyboard?.status === "confirmed" && pageCount > 0 && generatedPageCount < pageCount) {
+        action = { title: "分镜已确认", description: `已完成 ${generatedPageCount}/${pageCount} 页，可以直接继续生成`, label: generatingAll ? "正在生成…" : "生成全部底图", onClick: onGenerateAllImages, loading: generatingAll };
+    } else if (storyboard?.status === "confirmed" && pageCount > 0 && generatedPageCount === pageCount) {
+        action = { title: "详情页已生成", description: `${pageCount} 页底图已准备完成，可以查看长图并导出`, label: "查看结果", onClick: onOpenResults };
+    } else if (storyboard && (storyboard.status !== "confirmed" || storyboardStale)) {
+        action = { title: "页面方案已生成", description: "检查页面顺序、文案和视觉方向，确认后继续生图", label: "检查并确认分镜", onClick: onOpenStoryboard };
+    } else if (!storyboard && attachmentsCount > 0) {
+        action = { title: `已选择 ${attachmentsCount} 张图片`, description: "可以按图片顺序一图一页生成详情页，也可以继续补充商品信息", label: "按顺序生成", onClick: onGenerateFromImages };
+    } else if (!storyboard && canPlan) {
+        action = { title: "商品信息已整理", description: "可以直接生成页面方案，确认后再进入生图", label: "生成分镜", onClick: onGenerateStoryboard };
+    }
+    if (!action) return null;
+    return (
+        <div data-chat-next-action="" className="mb-2.5 flex items-center gap-3 rounded-2xl border border-black/[0.07] bg-white/90 px-3.5 py-2.5 shadow-[0_8px_26px_rgba(38,32,25,0.05)] dark:border-white/[0.08] dark:bg-white/[0.04]">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-stone-100 text-stone-600 dark:bg-white/[0.06] dark:text-stone-300"><Sparkles className="size-4" /></span>
+            <span className="min-w-0 flex-1">
+                <span className="block truncate text-xs font-semibold text-stone-800 dark:text-stone-100">{action.title}</span>
+                <span className="mt-0.5 block truncate text-[10px] text-stone-400">{action.description}</span>
+            </span>
+            <Button size="small" loading={action.loading} disabled={busy} onClick={action.onClick} className="h-8 shrink-0 rounded-full border-0 bg-[#22211f] px-3 text-[11px] font-semibold text-white shadow-none hover:!bg-black dark:!bg-stone-100 dark:!text-stone-950 dark:hover:!bg-white">{action.label}</Button>
+        </div>
     );
 }
 

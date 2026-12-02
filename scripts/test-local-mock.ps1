@@ -76,6 +76,7 @@ try {
             "test/mock-video-generation-smoke.js",
             "test/mock-canvas-generation-smoke.js",
             "test/mock-product-detail-smoke.js",
+            "test/mock-product-detail-canvas-sync-smoke.js",
             "test/mock-navigation-smoke.js",
             "test/mock-video-31-capabilities-smoke.js",
             "test/mock-video-reference-media-smoke.js",

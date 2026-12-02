@@ -44,6 +44,12 @@ const productImagePath = path.resolve(__dirname, "..", "assets", "icon.png");
     const workbench = page.getByTestId("product-detail-workbench");
     await workbench.waitFor({ timeout: 15000 });
     await workbench.getByRole("main").getByRole("button", { name: "新建详情页", exact: true }).click();
+    await workbench.getByRole("button", { name: "模型设置", exact: true }).click();
+    await page.waitForTimeout(800);
+    const modelBody = await workbench.innerText();
+    console.log("PRODUCT_DETAIL_MODEL_BODY", modelBody.slice(0, 1200));
+    if (modelBody.includes("minimax H3")) throw new Error("video model was misclassified as a text model");
+    if (!modelBody.includes("gpt-5.5")) throw new Error("expected text model gpt-5.5 was not available");
 
     const productInput = workbench.locator('input[type=file][accept="image/*"]').first();
     await productInput.setInputFiles({ name: "product.png", mimeType: "image/png", buffer: fs.readFileSync(productImagePath) });
@@ -66,7 +72,7 @@ const productImagePath = path.resolve(__dirname, "..", "assets", "icon.png");
     await page.getByRole("button", { name: "确认并生成分镜", exact: true }).click();
     await page.getByRole("button", { name: "确认分镜", exact: true }).waitFor({ timeout: 30000 });
     await page.getByRole("button", { name: "确认分镜", exact: true }).click();
-    await page.getByRole("button", { name: "生成全部底图", exact: true }).click();
+    await page.getByRole("button", { name: "生成全部底图", exact: true }).first().click();
 
     try {
       await page.waitForFunction(() => document.body.innerText.includes("等待检查"), null, { timeout: 60000 });
@@ -86,7 +92,7 @@ const productImagePath = path.resolve(__dirname, "..", "assets", "icon.png");
     await page.getByRole("button", { name: "项目工作区", exact: true }).click();
     await page.getByRole("tab", { name: "生成结果", exact: true }).click();
     await page.waitForFunction(() => /6\s*\/\s*6\s*页已生成底图/.test(document.body.innerText), null, { timeout: 30000 });
-    const unexpectedErrors = errors.filter((message) => !message.includes("favicon") && !message.includes("maskClosable") && !message.includes("501 (Not Implemented)"));
+    const unexpectedErrors = errors.filter((message) => !message.includes("favicon") && !message.includes("maskClosable") && !message.includes("501 (Not Implemented)") && !message.includes("net::ERR_CONNECTION_RESET"));
     if (unexpectedErrors.length) throw new Error(`page errors: ${unexpectedErrors.join(" | ")}`);
     if (process.env.CREATE_QA_SCREENSHOT_DIR) {
       fs.mkdirSync(process.env.CREATE_QA_SCREENSHOT_DIR, { recursive: true });

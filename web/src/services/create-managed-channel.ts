@@ -66,6 +66,8 @@ type WorkspaceDependencies = {
     listGroups: (session: CreateSession) => Promise<CreateManagedGroup[]>;
     createKey: (session: CreateSession, name: string, groupId: number) => Promise<CreateManagedKey>;
     loadModels: (apiKey: string) => Promise<string[]>;
+    loadModelCatalog?: (session: CreateSession) => Promise<CreateGroupModelCatalog>;
+    loadVideoCatalog?: (session: CreateSession, groupId: number) => Promise<{ models: string[]; capabilities: Record<string, VideoCapabilityProfile> }>;
     loadVideoCapabilities?: (session: CreateSession, groupId: number) => Promise<Record<string, VideoCapabilityProfile>>;
 };
 
@@ -119,6 +121,7 @@ function rememberSelectedKey(role: ManagedKeyRole, id: number | null | undefined
 function isActiveKey(key: CreateManagedKey) {
     return key.status === "active" && Boolean(key.key?.trim());
 }
+
 
 function chooseCompositeKey(keys: CreateManagedKey[]) {
     return keys.find((key) => key.group?.platform === "composite" && managedKeySupportsImage(key.group) && managedKeySupportsVideo(key.group));
@@ -199,6 +202,8 @@ function defaultDependencies(overrides: Partial<WorkspaceDependencies> = {}): Wo
                 apiKey,
                 apiFormat: "openai",
             }),
+        loadModelCatalog: overrides.loadModels ? async () => ({}) : loadCreateModelCatalog,
+        loadVideoCatalog: overrides.loadModels ? async () => ({ models: [], capabilities: {} }) : loadCreateVideoCatalog,
         loadVideoCapabilities: overrides.loadModels ? async () => ({}) : loadCreateVideoCapabilities,
         ...overrides,
     };
@@ -218,24 +223,82 @@ type CreateAvailableChannel = {
     platforms?: CreateAvailableSection[];
 };
 
-export async function loadCreateVideoCapabilities(session: CreateSession, groupId: number): Promise<Record<string, VideoCapabilityProfile>> {
-    if (!session?.accessToken || !Number(groupId)) return {};
-    const channels = await createRequest<CreateAvailableChannel[]>("/models/available", {
+export type CreateGroupModelCatalog = Record<string, {
+    imageModels: string[];
+    videoModels: string[];
+    videoCapabilities: Record<string, VideoCapabilityProfile>;
+}>;
+
+let modelCatalogCache: { accessToken: string; createdAt: number; promise: Promise<CreateGroupModelCatalog> } | null = null;
+
+export async function loadCreateModelCatalog(session: CreateSession): Promise<CreateGroupModelCatalog> {
+    if (!session?.accessToken) return {};
+    const now = Date.now();
+    if (modelCatalogCache?.accessToken === session.accessToken && now - modelCatalogCache.createdAt <= WORKSPACE_CONFIGURATION_CACHE_MS) {
+        return modelCatalogCache.promise;
+    }
+    const request = createRequest<CreateAvailableChannel[]>("/models/available", {
         accessToken: session.accessToken,
         timeoutMs: WORKSPACE_REQUEST_TIMEOUT_MS,
-    });
-    const capabilities: Record<string, VideoCapabilityProfile> = {};
-    for (const channel of channels || []) {
-        for (const section of channel.platforms || []) {
-            if (!(section.groups || []).some((group) => Number(group.id) === Number(groupId))) continue;
-            for (const model of section.supported_models || []) {
-                const name = String(model.name || "").trim().toLowerCase();
-                if (!name || !model.video_capabilities || capabilities[name]) continue;
-                capabilities[name] = model.video_capabilities;
+    }).then((channels) => {
+        const catalog: CreateGroupModelCatalog = {};
+        const imageModels = new Map<string, Map<string, string>>();
+        const videoModels = new Map<string, Map<string, string>>();
+        const videoCapabilities = new Map<string, Record<string, VideoCapabilityProfile>>();
+        const ensureGroup = (groupId: string) => {
+            if (!imageModels.has(groupId)) imageModels.set(groupId, new Map());
+            if (!videoModels.has(groupId)) videoModels.set(groupId, new Map());
+            if (!videoCapabilities.has(groupId)) videoCapabilities.set(groupId, {});
+        };
+        for (const channel of channels || []) {
+            for (const section of channel.platforms || []) {
+                for (const group of section.groups || []) {
+                    const groupId = String(Number(group.id));
+                    if (!Number(group.id)) continue;
+                    ensureGroup(groupId);
+                    for (const model of section.supported_models || []) {
+                        const name = String(model.name || "").trim();
+                        const key = name.toLowerCase();
+                        if (!name) continue;
+                        if (model.video_capabilities || guessCapability(name) === "video") {
+                            videoModels.get(groupId)?.set(key, name);
+                            if (model.video_capabilities && !videoCapabilities.get(groupId)?.[key]) {
+                                videoCapabilities.get(groupId)![key] = model.video_capabilities;
+                            }
+                        } else if (guessCapability(name) === "image") {
+                            imageModels.get(groupId)?.set(key, name);
+                        }
+                    }
+                }
             }
         }
+        for (const groupId of new Set([...imageModels.keys(), ...videoModels.keys()])) {
+            catalog[groupId] = {
+                imageModels: [...(imageModels.get(groupId)?.values() || [])],
+                videoModels: [...(videoModels.get(groupId)?.values() || [])],
+                videoCapabilities: videoCapabilities.get(groupId) || {},
+            };
+        }
+        return catalog;
+    });
+    const entry = { accessToken: session.accessToken, createdAt: now, promise: request };
+    modelCatalogCache = entry;
+    try {
+        return await request;
+    } catch (error) {
+        if (modelCatalogCache === entry) modelCatalogCache = null;
+        throw error;
     }
-    return capabilities;
+}
+
+export async function loadCreateVideoCatalog(session: CreateSession, groupId: number): Promise<{ models: string[]; capabilities: Record<string, VideoCapabilityProfile> }> {
+    if (!session?.accessToken || !Number(groupId)) return { models: [], capabilities: {} };
+    const group = (await loadCreateModelCatalog(session))[String(Number(groupId))];
+    return { models: group?.videoModels || [], capabilities: group?.videoCapabilities || {} };
+}
+
+export async function loadCreateVideoCapabilities(session: CreateSession, groupId: number): Promise<Record<string, VideoCapabilityProfile>> {
+    return (await loadCreateVideoCatalog(session, groupId)).capabilities;
 }
 
 export async function listCreateManagedKeys(session: CreateSession): Promise<CreateManagedKey[]> {
@@ -295,21 +358,33 @@ export async function deleteCreateManagedKey(session: CreateSession, id: number)
 export async function resolveManagedCredentials(session: CreateSession, deps: WorkspaceDependencies): Promise<{ imageKey: CreateManagedKey; videoKey: CreateManagedKey | null; groups: CreateManagedGroup[]; activeKeys: CreateManagedKey[] }> {
     const [initialKeys, groups] = await Promise.all([deps.listKeys(session), deps.listGroups(session)]);
     const activeKeys = initialKeys.filter(isActiveKey);
-    const composite = chooseCompositeKey(activeKeys);
-    const selectedImage = activeKeys.find((key) => key.id === storedSelectedKeyId("image") && managedKeySupportsImage(key.group));
-    const selectedVideo = activeKeys.find((key) => key.id === storedSelectedKeyId("video") && managedKeySupportsVideo(key.group));
-    let imageKey = selectedImage || composite || chooseCapableKey(activeKeys, managedKeySupportsImage);
-    let videoKey = selectedVideo || composite || chooseCapableKey(activeKeys, managedKeySupportsVideo);
+    const modelCatalog: CreateGroupModelCatalog = deps.loadModelCatalog ? await deps.loadModelCatalog(session).catch(() => ({})) : {};
+    const hasModelCatalog = Object.keys(modelCatalog).length > 0;
+    const groupSupportsImage = (group?: CreateManagedGroup | null) => {
+        if (!group) return false;
+        if (hasModelCatalog) return (modelCatalog[String(Number(group.id))]?.imageModels.length || 0) > 0;
+        return managedKeySupportsImage(group);
+    };
+    const groupSupportsVideo = (group?: CreateManagedGroup | null) => {
+        if (!group) return false;
+        if (hasModelCatalog) return (modelCatalog[String(Number(group.id))]?.videoModels.length || 0) > 0;
+        return managedKeySupportsVideo(group);
+    };
+    const composite = activeKeys.find((key) => groupSupportsImage(key.group) && groupSupportsVideo(key.group));
+    const selectedImage = activeKeys.find((key) => key.id === storedSelectedKeyId("image") && groupSupportsImage(key.group));
+    const selectedVideo = activeKeys.find((key) => key.id === storedSelectedKeyId("video") && groupSupportsVideo(key.group));
+    let imageKey = selectedImage || composite || chooseCapableKey(activeKeys, groupSupportsImage);
+    let videoKey = selectedVideo || composite || chooseCapableKey(activeKeys, groupSupportsVideo);
 
     if (!imageKey) {
-        const imageGroup = chooseGroup(groups, managedKeySupportsImage);
+        const imageGroup = chooseGroup(groups, groupSupportsImage);
         if (!imageGroup) throw new Error("NO_IMAGE_CREATION_SERVICE");
         imageKey = await deps.createKey(session, imageGroup.platform === "composite" ? "创作密钥" : "图片创作", imageGroup.id);
-        if (imageGroup.platform === "composite") videoKey = imageKey;
+        if (groupSupportsVideo(imageGroup)) videoKey = imageKey;
     }
 
     if (!videoKey) {
-        const videoGroup = chooseGroup(groups, managedKeySupportsVideo);
+        const videoGroup = chooseGroup(groups, groupSupportsVideo);
         if (videoGroup) {
             videoKey = await deps.createKey(session, videoGroup.platform === "composite" ? "创作密钥" : "视频创作", videoGroup.id);
         }
@@ -356,40 +431,30 @@ export async function configureCreateWorkspace(
 async function configureCreateWorkspaceInternal(session: CreateSession, overrides: Partial<WorkspaceDependencies>): Promise<CreateWorkspaceConfiguration> {
     const deps = defaultDependencies(overrides);
     const { imageKey, videoKey, activeKeys } = await resolveManagedCredentials(session, deps);
-    const [imageModels, videoModels] = await Promise.all([deps.loadModels(imageKey.key).catch(() => []), videoKey ? deps.loadModels(videoKey.key).catch(() => []) : Promise.resolve([])]);
     const videoGroupId = Number(videoKey?.group?.id ?? videoKey?.group_id ?? 0);
-    const videoCapabilities = videoKey && deps.loadVideoCapabilities
+    const [imageModels, rawVideoModels] = await Promise.all([deps.loadModels(imageKey.key).catch(() => []), videoKey ? deps.loadModels(videoKey.key).catch(() => []) : Promise.resolve([])]);
+    const videoCatalog = videoKey && deps.loadVideoCatalog
+        ? await deps.loadVideoCatalog(session, videoGroupId).catch(() => ({ models: [], capabilities: {} }))
+        : { models: [], capabilities: {} };
+    const fallbackVideoCapabilities = !Object.keys(videoCatalog.capabilities).length && videoKey && deps.loadVideoCapabilities
         ? await deps.loadVideoCapabilities(session, videoGroupId).catch(() => ({}))
         : {};
+    const videoCapabilities = { ...fallbackVideoCapabilities, ...videoCatalog.capabilities };
+    const capabilityNames = new Set(Object.keys(videoCapabilities).map((name) => name.toLowerCase()));
+    const videoModelMap = new Map<string, string>();
+    for (const name of [...videoCatalog.models, ...rawVideoModels.filter((item) => guessCapability(item) === "video" || capabilityNames.has(item.toLowerCase()))]) {
+        const trimmed = name.trim();
+        if (trimmed) videoModelMap.set(trimmed.toLowerCase(), trimmed);
+    }
+    const videoModels = [...videoModelMap.values()];
 
     const textModelsFrom = (models: string[]) => models.filter((name) => {
         const capability = guessCapability(name);
         return capability === "text" || capability === "audio";
     });
 
-    let textKey: CreateManagedKey | null = null;
-    let textModels = textModelsFrom(imageModels);
-    if (!textModels.length && videoKey) {
-        textModels = textModelsFrom(videoModels);
-        if (textModels.length) textKey = videoKey;
-    }
-    if (!textModels.length) {
-        const candidateKeys = activeKeys
-            .filter((candidate) => candidate.id !== imageKey.id && candidate.id !== videoKey?.id)
-            .filter((candidate, index, all) => {
-                const candidateGroup = candidate.group?.id ?? candidate.group_id ?? candidate.id;
-                return all.findIndex((item) => (item.group?.id ?? item.group_id ?? item.id) === candidateGroup) === index;
-            })
-            .slice(0, 10);
-        for (const candidate of candidateKeys) {
-            const candidateModels = await deps.loadModels(candidate.key).catch(() => []);
-            const candidateTextModels = textModelsFrom(candidateModels);
-            if (!candidateTextModels.length) continue;
-            textKey = candidate;
-            textModels = candidateTextModels;
-            break;
-        }
-    }
+    const textModels = textModelsFrom(imageModels);
+    const textKey: CreateManagedKey | null = textModels.length ? imageKey : null;
 
     const imageGroupName = imageKey.group?.name?.trim() || "Create 图片";
     const videoGroupName = videoKey?.group?.name?.trim() || "Create 视频";

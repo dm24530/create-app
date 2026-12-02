@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildImageLog, normalizeImageLogConfig, serializeImageLog } from "@/lib/workbench/image-log";
+import { buildImageLog, normalizeImageLogConfig, readImageLogs, removeImageFromLogs, removeImagesFromLogs, serializeImageLog } from "@/lib/workbench/image-log";
 import { buildVideoLog, normalizeVideoLogConfig, serializeVideoLog } from "@/lib/workbench/video-log";
 import type { ImageGenerationLog, ImageGenerationLogConfig, VideoGenerationLog, VideoGenerationLogConfig } from "@/types/workbench";
 
@@ -45,6 +45,130 @@ describe("workbench log helpers", () => {
         expect(serialized.references[0].dataUrl).toBe("");
     });
 
+    it("removes an image from its log and updates the image counts", () => {
+        const log = buildImageLog({
+            id: "log-multi",
+            prompt: "商品图",
+            model: "image-model",
+            config: { ...imageConfig, count: "2" },
+            references: [],
+            durationMs: 1200,
+            successCount: 2,
+            failCount: 0,
+            status: "success",
+            images: [
+                { id: "img-1", dataUrl: "", durationMs: 300, width: 1024, height: 1536, bytes: 10 },
+                { id: "img-2", dataUrl: "", durationMs: 300, width: 1024, height: 1536, bytes: 10 },
+            ],
+        });
+
+        const result = removeImageFromLogs([log], "img-2");
+
+        expect(result).toHaveLength(1);
+        expect(result[0].images.map((image) => image.id)).toEqual(["img-1"]);
+        expect(result[0].successCount).toBe(1);
+        expect(result[0].imageCount).toBe(1);
+    });
+
+    it("removes multiple deleted images in one pass without touching unrelated logs", () => {
+        const target = buildImageLog({
+            id: "log-multi-delete",
+            prompt: "批量删除",
+            model: "image-model",
+            config: { ...imageConfig, count: "3" },
+            references: [],
+            durationMs: 900,
+            successCount: 3,
+            failCount: 0,
+            status: "success",
+            images: [
+                { id: "img-a", dataUrl: "", durationMs: 300, width: 1024, height: 1536, bytes: 10 },
+                { id: "img-b", dataUrl: "", durationMs: 300, width: 1024, height: 1536, bytes: 10 },
+                { id: "img-c", dataUrl: "", durationMs: 300, width: 1024, height: 1536, bytes: 10 },
+            ],
+        });
+        const unrelated = buildImageLog({
+            id: "log-unrelated-multi",
+            prompt: "其他批量图",
+            model: "image-model",
+            config: { ...imageConfig, count: "1" },
+            references: [],
+            durationMs: 900,
+            successCount: 1,
+            failCount: 0,
+            status: "success",
+            images: [{ id: "img-keep", dataUrl: "", durationMs: 300, width: 1024, height: 1536, bytes: 10 }],
+        });
+
+        const result = removeImagesFromLogs([target, unrelated], new Set(["img-a", "img-c"]));
+
+        expect(result).toHaveLength(2);
+        expect(result[0].images.map((image) => image.id)).toEqual(["img-b"]);
+        expect(result[0].successCount).toBe(1);
+        expect(result[0].imageCount).toBe(1);
+        expect(result[1]).toBe(unrelated);
+        expect(target.images.map((image) => image.id)).toEqual(["img-a", "img-b", "img-c"]);
+    });
+
+    it("drops the log when its last image is removed", () => {
+        const log = buildImageLog({
+            id: "log-single",
+            prompt: "单图",
+            model: "image-model",
+            config: { ...imageConfig, count: "1" },
+            references: [],
+            durationMs: 800,
+            successCount: 1,
+            failCount: 0,
+            status: "success",
+            images: [{ id: "img-only", dataUrl: "", durationMs: 300, width: 1024, height: 1536, bytes: 10 }],
+        });
+
+        expect(removeImageFromLogs([log], "img-only")).toEqual([]);
+    });
+
+    it("leaves unrelated logs and the original log objects untouched", () => {
+        const log = buildImageLog({
+            id: "log-target",
+            prompt: "目标图",
+            model: "image-model",
+            config: { ...imageConfig, count: "1" },
+            references: [],
+            durationMs: 800,
+            successCount: 1,
+            failCount: 0,
+            status: "success",
+            images: [{ id: "img-target", dataUrl: "", durationMs: 300, width: 1024, height: 1536, bytes: 10 }],
+        });
+        const unrelated = buildImageLog({
+            id: "log-unrelated",
+            prompt: "其他图",
+            model: "image-model",
+            config: { ...imageConfig, count: "1" },
+            references: [],
+            durationMs: 800,
+            successCount: 1,
+            failCount: 0,
+            status: "success",
+            images: [{ id: "img-unrelated", dataUrl: "", durationMs: 300, width: 1024, height: 1536, bytes: 10 }],
+        });
+
+        const result = removeImageFromLogs([log, unrelated], "img-target");
+
+        expect(result).toEqual([unrelated]);
+        expect(result[0]).toBe(unrelated);
+        expect(log.images).toHaveLength(1);
+    });
+    it("can surface storage read failures when deletion reconciliation needs certainty", async () => {
+        const failingStore = {
+            iterate: async () => {
+                throw new Error("storage unavailable");
+            },
+        } as unknown as LocalForage;
+
+        await expect(readImageLogs(failingStore, async () => undefined)).resolves.toEqual([]);
+        await expect(readImageLogs(failingStore, async () => undefined, { throwOnError: true })).rejects.toThrow("storage unavailable");
+    });
     it("normalizes legacy image log config fields", () => {
         const log = {
             model: "legacy-image",

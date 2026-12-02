@@ -10,13 +10,13 @@ export type LocalSaveSettings = {
 };
 
 export type DesktopSaveKind = "image" | "video" | "canvas" | "other";
-export type GeneratedFileSaveOptions = { canvasFolder?: string };
+export type GeneratedFileSaveOptions = { canvasFolder?: string; promptForSaveDialog?: boolean };
 
 type DesktopSaveBridge = {
     isDesktop: true;
     getSaveSettings: () => Promise<LocalSaveSettings>;
     saveSaveSettings: (settings: LocalSaveSettings) => Promise<LocalSaveSettings>;
-    saveGeneratedFile?: (payload: { kind: DesktopSaveKind; mimeType: string; filename: string; data: ArrayBuffer; canvasFolder?: string }) => Promise<{ savePath: string }>;
+    saveGeneratedFile?: (payload: { kind: DesktopSaveKind; mimeType: string; filename: string; data: ArrayBuffer; canvasFolder?: string; promptForSaveDialog?: boolean }) => Promise<{ savePath?: string; canceled?: boolean }>;
     readGeneratedFile?: (payload: { kind: DesktopSaveKind; path?: string; filename?: string; size?: number; mimeType?: string; canvasFolder?: string }) => Promise<{ data: ArrayBuffer | Uint8Array; savePath: string; mimeType: string; size: number } | null>;
     deleteGeneratedFile?: (payload: { kind: DesktopSaveKind; path: string; canvasFolder?: string }) => Promise<{ deleted: boolean; savePath: string }>;
     chooseSaveDirectory: (kind: DesktopSaveKind) => Promise<string | null>;
@@ -31,7 +31,7 @@ export function getDesktopSaveBridge(): DesktopSaveBridge | null {
     return bridge as DesktopSaveBridge;
 }
 
-export type GeneratedFileSaveResult = { savePath?: string };
+export type GeneratedFileSaveResult = { savePath?: string; canceled?: boolean };
 export type GeneratedFileReadResult = { blob: Blob; savePath: string; size: number };
 
 export async function saveGeneratedFile(blob: Blob, kind: DesktopSaveKind, mimeType: string, filename: string, options: GeneratedFileSaveOptions = {}): Promise<GeneratedFileSaveResult> {

@@ -16,6 +16,7 @@ const ConfigPage = lazy(() => import("@/pages/config"));
 const HomePage = lazy(() => import("@/pages/home"));
 const NotFound = lazy(() => import("@/pages/not-found"));
 const ProductDetailPage = lazy(() => import("@/pages/product-detail"));
+const VideoFissionPage = lazy(() => import("@/pages/video-fission"));
 const PromptsPage = lazy(() => import("@/pages/prompts"));
 
 function RouteLoading() {
@@ -46,6 +47,7 @@ export const router = createBrowserRouter([
                 : { path: "/", element: <HomePage /> },
             { path: "/image" },
             { path: "/video" },
+            { path: "/video-fission", element: <VideoFissionPage /> },
             { path: "/product-detail", element: <ProductDetailPage /> },
             { path: "/assets", element: <AssetsPage /> },
             { path: "/prompts", element: <PromptsPage /> },

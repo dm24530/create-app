@@ -15,8 +15,10 @@ const {
 } = require("./security");
 const { buildSavePath, classifyDownload } = require("./download-policy");
 const { createDefaultSettings, mergeSettings, validateSettings } = require("./settings-store");
-const { normalizeSaveKind, rootDirectoryForKind, saveDirectoryForKind } = require("./save-directory");
+const { ensureDirectory, normalizeSaveKind, rememberedSaveDirectory, rootDirectoryForKind, saveDirectoryForKind } = require("./save-directory");
 const { createDesktopUpdateService, UPDATE_STATUS } = require("./update-service");
+const { renderVideoFission } = require("./video-fission-renderer");
+const { processVoiceAudio } = require("./voice-processor");
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -103,7 +105,11 @@ function loadSettings() {
 }
 
 function persistSettings(candidate) {
-  const validated = validateSettings(candidate);
+  const merged = {
+    ...(settings && typeof settings === "object" ? settings : {}),
+    ...(candidate && typeof candidate === "object" ? candidate : {}),
+  };
+  const validated = validateSettings(merged);
   const file = settingsFilePath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.tmp`;
@@ -113,9 +119,6 @@ function persistSettings(candidate) {
   return settings;
 }
 
-function ensureDirectory(directory) {
-  fs.mkdirSync(directory, { recursive: true });
-}
 
 function fallbackFilename(kind, mimeType) {
   if (kind === "image") {
@@ -433,11 +436,38 @@ function registerIpcHandlers() {
     const buffer = data instanceof ArrayBuffer ? Buffer.from(data) : ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null;
     if (!buffer?.length) throw new Error("Generated file data is empty");
     if (buffer.length > 512 * 1024 * 1024) throw new Error("Generated file is too large to save automatically");
-    const directory = saveDirectoryForKind(settings, kind, payload.canvasFolder);
-    ensureDirectory(directory);
     const requestedName = String(payload.filename || "").trim() || fallbackFilename(kind, mimeType);
-    const savePath = buildSavePath({ directory, filename: requestedName, exists: (candidate) => fs.existsSync(candidate) });
+    let savePath;
+    if (payload.promptForSaveDialog === true) {
+      const defaultDirectory = rememberedSaveDirectory(settings, kind);
+      ensureDirectory(defaultDirectory);
+      const extension = path.extname(requestedName).replace(/^\./, "");
+      const result = await dialog.showSaveDialog(mainWindow, {
+        title: kind === "image" ? "保存图片" : kind === "video" ? "保存视频" : "保存文件",
+        defaultPath: path.join(defaultDirectory, requestedName),
+        filters: extension
+          ? [{ name: kind === "image" ? "图片" : kind === "video" ? "视频" : "文件", extensions: [extension] }]
+          : undefined,
+      });
+      if (result.canceled || !result.filePath) return { canceled: true };
+      savePath = result.filePath;
+      ensureDirectory(path.dirname(savePath));
+    } else {
+      const directory = saveDirectoryForKind(settings, kind, payload.canvasFolder);
+      ensureDirectory(directory);
+      savePath = buildSavePath({ directory, filename: requestedName, exists: (candidate) => fs.existsSync(candidate) });
+    }
     await fsp.writeFile(savePath, buffer);
+    if (payload.promptForSaveDialog === true) {
+      try {
+        persistSettings({
+          ...settings,
+          lastSaveDirs: { ...(settings.lastSaveDirs || {}), [kind]: path.dirname(savePath) },
+        });
+      } catch (error) {
+        console.error("Failed to remember the manual save directory:", error);
+      }
+    }
     mainWindow?.webContents.send("desktop:download-complete", { kind, savePath });
     if (settings.openFolderAfterSave) shell.showItemInFolder(savePath);
     return { savePath };
@@ -457,6 +487,14 @@ function registerIpcHandlers() {
   ipcMain.handle("desktop:open-save-folder", async (event, kind) => {
     assertTrustedSender(event);
     await openSaveFolder(normalizeSaveKind(kind));
+  });
+  ipcMain.handle("desktop:render-video-fission", async (event, payload) => {
+    assertTrustedSender(event);
+    return renderVideoFission(payload);
+  });
+  ipcMain.handle("desktop:process-voice-audio", async (event, payload) => {
+    assertTrustedSender(event);
+    return processVoiceAudio(payload);
   });
 }
 

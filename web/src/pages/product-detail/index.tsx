@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Tabs } from "antd";
-import { PackageSearch, Plus, Sparkles, X } from "lucide-react";
+import { ListOrdered, Maximize2, PackageSearch, Plus, Sparkles, X } from "lucide-react";
 import { nanoid } from "nanoid";
 import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router-dom";
 
 import { BriefSummaryPanel } from "@/components/product-detail/brief-summary-panel";
 import { ConversationPanel, type ProductDetailOperation } from "@/components/product-detail/conversation-panel";
@@ -23,12 +24,15 @@ import { modelOptionName, selectableModelsByCapability, useEffectiveConfig } fro
 import { requestProductDetailTurn } from "@/services/product-detail/conversation";
 import { requestProductDetailStoryboard } from "@/services/product-detail/storyboard";
 import { generateStoryboardImage } from "@/services/product-detail/image-generation";
+import { openProductDetailProjectOnCanvas } from "@/services/product-detail/canvas";
+import { createProductDetailFromImages } from "@/services/product-detail/from-images";
 import { deleteStoredImages, uploadImage } from "@/services/image-storage";
 import type { ProductDetailAgentAction, ProductDetailAsset, ProductDetailConversationMessage, ProductDetailProjectStatus, UserDesignSkillPatch, Storyboard, StoryboardPage } from "@/types/product-detail";
 
 export default function ProductDetailPage() {
     const { message, modal } = App.useApp();
     const { t } = useTranslation();
+    const navigate = useNavigate();
     const config = useEffectiveConfig();
     const {
         workspace, load, createProject, selectProject, deleteProject, updateBrief, appendMessage,
@@ -57,7 +61,7 @@ export default function ProductDetailPage() {
     const activeSkill = useMemo(() => activeProject ? findBestSkill(workspace.skills, activeProject) : workspace.skills.find((skill) => skill.enabled), [activeProject, workspace.skills]);
     const canCreateSkill = Boolean(activeProject && (activeProject.storyboard?.pages.length || activeProject.brief.sellingPoints.length || activeProject.brief.visualStyle.length || activeProject.brief.colorPreference.length || activeProject.brief.copyTone.length));
     const attachments = activeProject?.assets.filter((asset) => asset.kind === "product" || asset.kind === "reference") || [];
-    const composerAttachments = useMemo(() => attachments.filter((asset) => pendingAttachmentIds.includes(asset.id)), [attachments, pendingAttachmentIds]);
+    const composerAttachments = useMemo(() => pendingAttachmentIds.map((id) => attachments.find((asset) => asset.id === id)).filter((asset): asset is ProductDetailAsset => Boolean(asset)), [attachments, pendingAttachmentIds]);
     useEffect(() => { setConfirmationDismissedRevision(-1); setAutoConfirmationRevision(-1); setPendingAttachmentIds([]); setDetailOpen(false); }, [activeProject?.id]);
 
     const textModels = useMemo(() => selectableModelsByCapability(config, "text").map((value) => ({ value, label: modelOptionName(value) })), [config]);
@@ -66,6 +70,12 @@ export default function ProductDetailPage() {
     const selectedImageModel = activeProject ? resolveProductDetailImageModel(activeProject, config) : "";
     const textModelValue = textModels.some((model) => model.value === selectedTextModel) ? selectedTextModel : textModels[0]?.value || "";
     const imageModelValue = imageModels.some((model) => model.value === selectedImageModel) ? selectedImageModel : imageModels[0]?.value || "";
+    useEffect(() => {
+        if (!activeProject) return;
+        if (textModelValue && activeProject.textModel !== textModelValue) setProjectModel(activeProject.id, "text", textModelValue);
+        if (imageModelValue && activeProject.imageModel !== imageModelValue) setProjectModel(activeProject.id, "image", imageModelValue);
+    }, [activeProject?.id, activeProject?.imageModel, activeProject?.textModel, imageModelValue, setProjectModel, textModelValue]);
+
     const storyboardStale = Boolean(activeProject && isStoryboardStale(activeProject.storyboard, activeProject.brief));
     const showGenerationConfirmation = Boolean(activeProject && autoConfirmationRevision === activeProject.brief.revision && isProductBriefReady(activeProject.brief) && (!activeProject.storyboard || storyboardStale) && !busy && !storyboardBusy && !generatingAll && !operation && confirmationDismissedRevision !== activeProject.brief.revision);
 
@@ -447,6 +457,54 @@ export default function ProductDetailPage() {
         if (action.type === "save_skill") { persistSkill(agentMessage.turn?.skillCandidate); }
     };
 
+    const openProjectInCanvas = () => {
+        if (!activeProject) return;
+        try {
+            const result = openProductDetailProjectOnCanvas(activeProject);
+            useProductDetailStore.getState().updateProject(activeProject.id, (project) => ({
+                ...project,
+                canvasProjectId: result.canvasProjectId,
+                canvasGroupId: result.groupId || project.canvasGroupId,
+            }));
+            message.success(result.applied ? "已把详情页同步到画布" : "已打开对应画布");
+            navigate(`/canvas/${result.canvasProjectId}`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : String(error));
+        }
+    };
+
+    const generateFromSelectedImages = () => {
+        if (!activeProject) return;
+        const selected = composerAttachments.length ? composerAttachments : attachments;
+        if (!selected.length) {
+            message.warning("请先上传或在输入框中选择商品图片");
+            return;
+        }
+        try {
+            const result = createProductDetailFromImages({
+                projectId: activeProject.id,
+                name: activeProject.name,
+                platform: activeProject.brief.platform,
+                images: selected.map((asset) => ({
+                    assetId: asset.id,
+                    title: asset.name,
+                    storageKey: asset.storageKey,
+                    url: asset.url,
+                    mimeType: asset.mimeType,
+                    width: asset.width,
+                    height: asset.height,
+                    bytes: asset.bytes,
+                    kind: asset.kind === "reference" ? "reference" as const : "product" as const,
+                })),
+            });
+            message.success(`已按 ${result.storyboard.pages.length} 张图片顺序生成详情页分镜`);
+            setRightTab("storyboard");
+            setDetailOpen(true);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : String(error));
+        }
+    };
+
     const keepCurrentStoryboard = () => {
         if (!activeProject?.storyboard) return;
         setStoryboard(activeProject.id, keepStoryboardForEditing(activeProject.storyboard, activeProject.brief));
@@ -519,6 +577,10 @@ export default function ProductDetailPage() {
                         onOpenStoryboard={() => { setDetailOpen(true); setRightTab("storyboard"); }}
                         onQuickReply={(text) => void send(text)}
                         onAction={handleAgentAction}
+                        onGenerateFromImages={generateFromSelectedImages}
+                        onGenerateAllImages={() => void startImplementation(activeProject.id)}
+                        onOpenResults={() => openWorkspace("results")}
+                        generatingAll={generatingAll}
                     />
                     {detailOpen ? (
                         <aside className="flex min-h-0 w-[420px] shrink-0 flex-col border-l border-black/[0.07] bg-[#fbfaf7] shadow-[-18px_0_50px_rgba(38,32,25,0.08)] dark:border-white/[0.07] dark:bg-[#191714] max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:max-w-[calc(100vw-20px)]">
@@ -532,6 +594,8 @@ export default function ProductDetailPage() {
                                     </div>
                                 </div>
                                 <div className="flex shrink-0 items-center gap-1">
+                                    <Button size="small" type="text" icon={<ListOrdered className="size-3.5" />} onClick={generateFromSelectedImages} className="rounded-full text-stone-500 hover:!text-stone-900 dark:text-stone-400 dark:hover:!text-white">按图片顺序生成</Button>
+                                    <Button size="small" type="text" icon={<Maximize2 className="size-3.5" />} onClick={openProjectInCanvas} className="rounded-full text-stone-500 hover:!text-stone-900 dark:text-stone-400 dark:hover:!text-white">在画布中打开</Button>
                                     <Button size="small" type="text" icon={<Sparkles className="size-3.5" />} onClick={() => setSkillOpen(true)} className="rounded-full text-stone-500 hover:!text-stone-900 dark:text-stone-400 dark:hover:!text-white">{t("productDetail.skills")}</Button>
                                     <Button size="small" type="text" icon={<X className="size-4" />} onClick={() => setDetailOpen(false)} aria-label="关闭项目工作区" className="size-8 rounded-full text-stone-500 hover:!bg-stone-100 hover:!text-stone-900 dark:text-stone-400 dark:hover:!bg-white/[0.06] dark:hover:!text-white" />
                                 </div>

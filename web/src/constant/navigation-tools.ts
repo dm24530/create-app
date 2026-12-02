@@ -1,4 +1,4 @@
-import { ImagePlus, Images, Maximize2, PackageSearch, Settings2, Video } from "lucide-react";
+import { Clapperboard, ImagePlus, Images, Maximize2, PackageSearch, Settings2, Video } from "lucide-react";
 
 export const navigationTools = [
     {
@@ -8,6 +8,12 @@ export const navigationTools = [
     {
         slug: "video",
         icon: Video,
+    },
+    {
+        slug: "video-fission",
+        icon: Clapperboard,
+        label: "视频裂变",
+        hidden: true,
     },
     {
         slug: "canvas",

@@ -1,3 +1,4 @@
+const fs = require("node:fs");
 const path = require("node:path");
 
 function normalizeSaveKind(kind) {
@@ -30,9 +31,26 @@ function saveDirectoryForKind(settings, kind, canvasFolder) {
   return rootDirectoryForKind(settings, normalized);
 }
 
+function ensureDirectory(directory) {
+  try {
+    if (fs.statSync(directory).isDirectory()) return;
+  } catch {
+    // The directory does not exist yet.
+  }
+  fs.mkdirSync(directory, { recursive: true });
+}
+
+function rememberedSaveDirectory(settings, kind) {
+  const normalized = normalizeSaveKind(kind);
+  const remembered = String(settings.lastSaveDirs?.[normalized] || "").trim();
+  return remembered && path.isAbsolute(remembered) ? remembered : rootDirectoryForKind(settings, normalized);
+}
+
 module.exports = {
   normalizeSaveKind,
   rootDirectoryForKind,
   canvasDirectoryForFolder,
+  ensureDirectory,
+  rememberedSaveDirectory,
   saveDirectoryForKind,
 };

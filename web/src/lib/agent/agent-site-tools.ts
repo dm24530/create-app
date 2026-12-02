@@ -1,11 +1,12 @@
 import type { NavigateFunction } from "react-router-dom";
 
 import i18n from "@/i18n";
+import { PRODUCT_DETAIL_TOOL_LABELS, PRODUCT_DETAIL_TOOL_NAMES, isProductDetailTool, runProductDetailTool, type ProductDetailToolExecution } from "@/lib/agent/agent-product-detail-tools";
 import { fetchPrompts } from "@/services/api/prompts";
 import { uploadImage } from "@/services/image-storage";
 import { imageAspectOptions, imageQualityOptions, imageScaleOptions } from "@/components/image-settings-panel";
 import { videoModeLabel, videoResolutionOptions, videoSizeOptions } from "@/components/video-settings-panel";
-import type { CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
+import type { CanvasAgentOp, CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { normalizeVideoResolutionToken } from "@/lib/media-size";
 import { clampVideoSecondsForProfile, getVideoModelProfile, isVideoRatioSupported, isVideoResolutionSupported, normalizeVideoModeValue, resolveVideoModeProfile } from "@/lib/video-model-profile";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -16,7 +17,7 @@ import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 // Execute site-level Agent tools in the browser, including canvas lists, workbench generation, prompt search, and asset operations.
 // Their data lives locally in the browser through localforage and Zustand, so this module accesses the relevant stores directly.
 
-export const SITE_TOOL_NAMES = [
+const BASE_SITE_TOOL_NAMES = [
     "canvas_list_projects",
     "generation_get_status",
     "workbench_image_get_config",
@@ -28,6 +29,8 @@ export const SITE_TOOL_NAMES = [
     "assets_add",
 ] as const;
 
+type BaseSiteToolName = (typeof BASE_SITE_TOOL_NAMES)[number];
+export const SITE_TOOL_NAMES = [...BASE_SITE_TOOL_NAMES, ...PRODUCT_DETAIL_TOOL_NAMES] as const;
 export type SiteToolName = (typeof SITE_TOOL_NAMES)[number];
 
 export function isSiteTool(name: string): name is SiteToolName {
@@ -38,7 +41,8 @@ function siteText(key: string, options?: Record<string, unknown>) {
     return i18n.t(`agent.siteTools.${key}`, options);
 }
 
-export const SITE_TOOL_LABELS: Record<SiteToolName, string> = {
+type BaseSiteToolLabel = (typeof BASE_SITE_TOOL_NAMES)[number];
+const BASE_SITE_TOOL_LABELS: Record<BaseSiteToolLabel, string> = {
     get canvas_list_projects() { return siteText("canvasList"); },
     get generation_get_status() { return siteText("generationStatus"); },
     get workbench_image_get_config() { return siteText("imageConfig"); },
@@ -49,36 +53,40 @@ export const SITE_TOOL_LABELS: Record<SiteToolName, string> = {
     get assets_list() { return siteText("assetList"); },
     get assets_add() { return siteText("assetAdd"); },
 };
+export const SITE_TOOL_LABELS = { ...BASE_SITE_TOOL_LABELS, ...PRODUCT_DETAIL_TOOL_LABELS } as Record<SiteToolName, string>;
 
 type SiteToolInput = Record<string, unknown>;
-type SiteToolContext = { canvasSnapshot?: CanvasAgentSnapshot | null };
+export type SiteToolContext = { canvasSnapshot?: CanvasAgentSnapshot | null; applyOps?: (ops?: CanvasAgentOp[]) => CanvasAgentSnapshot };
+export type SiteToolExecution = { result: unknown; canvasSnapshot?: CanvasAgentSnapshot };
 type GenerationStatus = "idle" | "queued" | "running" | "succeeded" | "failed";
 type GenerationStatusItem = { id: string; source: "canvas" | "image" | "video"; status: GenerationStatus; kind?: string; title?: string; prompt?: string; projectId?: string; createdAt?: string; updatedAt?: string; successCount?: number; failCount?: number; error?: string };
 
-export async function runSiteTool(name: SiteToolName, input: SiteToolInput, navigate: NavigateFunction, context: SiteToolContext = {}): Promise<unknown> {
+export async function runSiteTool(name: SiteToolName, input: SiteToolInput, navigate: NavigateFunction, context: SiteToolContext = {}): Promise<SiteToolExecution> {
+    if (isProductDetailTool(name)) return runProductDetailTool(name, input, context) as Promise<ProductDetailToolExecution>;
     switch (name) {
         case "canvas_list_projects":
-            return listCanvasProjects(input);
+            return { result: listCanvasProjects(input) };
         case "generation_get_status":
-            return getGenerationStatus(input, context.canvasSnapshot);
+            return { result: getGenerationStatus(input, context.canvasSnapshot) };
         case "workbench_image_get_config":
-            return getImageConfig();
+            return { result: getImageConfig() };
         case "workbench_image_generate":
-            return runImageWorkbench(input, navigate);
+            return { result: runImageWorkbench(input, navigate) };
         case "workbench_video_get_config":
-            return getVideoConfig();
+            return { result: getVideoConfig() };
         case "workbench_video_generate":
-            return runVideoWorkbench(input, navigate);
+            return { result: runVideoWorkbench(input, navigate) };
         case "prompts_search":
-            return searchPrompts(input);
+            return { result: await searchPrompts(input) };
         case "assets_list":
-            return listAssets(input);
+            return { result: listAssets(input) };
         case "assets_add":
-            return addAsset(input);
+            return { result: await addAsset(input) };
         default:
             throw new Error(siteText("unknownTool", { name }));
     }
 }
+
 
 function getGenerationStatus(input: SiteToolInput, canvasSnapshot?: CanvasAgentSnapshot | null) {
     const scope = input.scope === "canvas" || input.scope === "image" || input.scope === "video" ? input.scope : "all";

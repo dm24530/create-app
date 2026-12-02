@@ -17,7 +17,7 @@ export function AppTopNav() {
     const { t } = useTranslation();
     const { pathname } = useLocation();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
-    const visibleNavigationTools = navigationTools.filter((tool) => tool.slug !== "config" || (!isManagedMode() && !isCreateProductMode()));
+    const visibleNavigationTools = navigationTools.filter((tool) => !("hidden" in tool && tool.hidden) && (tool.slug !== "config" || (!isManagedMode() && !isCreateProductMode())));
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
     const slug = pathname.split("/").filter(Boolean)[0];
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
@@ -60,7 +60,7 @@ export function AppTopNav() {
                                             )}
                                         >
                                             <Icon className="size-4" />
-                                            <span className="truncate">{t(`navigation.${tool.slug}`)}</span>
+                                            <span className="truncate">{"label" in tool ? tool.label : t(`navigation.${tool.slug}`)}</span>
                                         </Link>
                                     );
                                 })}
